@@ -72,6 +72,11 @@ if (APPLE)
     # parts of it that the build made. The shared libraries are copied into it once they are installed, below.
     set(bundle_contents_dir "bundle/${LADYBIRD_EXECUTABLE_NAME}.app/Contents")
     install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/Info.plist" DESTINATION "${bundle_contents_dir}" COMPONENT ladybird_Runtime)
+    # NB: The build signs the bundle (sign_ladybird_bundle), so its seal is there to install. CPack signs the staged
+    #     bundle again and so rewrites the seal, but its archive takes in only the files that were installed: a seal that
+    #     wasn't would be left out, and the archived bundle would not verify.
+    install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/_CodeSignature/CodeResources"
+        DESTINATION "${bundle_contents_dir}/_CodeSignature" COMPONENT ladybird_Runtime)
     install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/Resources/app_icon.icns" DESTINATION "${bundle_contents_dir}/Resources"
         COMPONENT ladybird_Runtime)
     if (LADYBIRD_COMPILE_ICON_COMPOSER_ICON)
