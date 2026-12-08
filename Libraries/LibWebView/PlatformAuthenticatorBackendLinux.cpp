@@ -11,6 +11,7 @@
 #include <AK/Memory.h>
 #include <AK/ScopeGuard.h>
 #include <AK/Time.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
 #include <LibThreading/Thread.h>
 #include <LibUnicode/Normalize.h>
@@ -38,9 +39,9 @@ static constexpr auto secrets_collection_interface = "org.freedesktop.Secret.Col
 static constexpr auto secrets_item_interface = "org.freedesktop.Secret.Item";
 static constexpr auto secrets_prompt_interface = "org.freedesktop.Secret.Prompt";
 static constexpr auto schema_attribute = "xdg:schema";
-static constexpr auto schema_name = "org.ladybird.Passkey";
+static constexpr auto schema_name = BROWSER_APP_ID ".Passkey";
 static constexpr auto credential_id_attribute = "credential-id";
-static constexpr auto pin_schema_name = "org.ladybird.PasskeyPin";
+static constexpr auto pin_schema_name = BROWSER_APP_ID ".PasskeyPin";
 static constexpr auto credential_content_type = "application/json";
 static constexpr auto pin_record_content_type = "application/octet-stream";
 
@@ -929,7 +930,7 @@ private:
                 ffi_bytes(pin.bytes()), &new_vault,
                 [](void* context, FFI::FfiBytes record) { take_bytes(&static_cast<NewVault*>(context)->record, record); },
                 [](void* context, FFI::FfiBytes key) { take_bytes(&static_cast<NewVault*>(context)->key, key); });
-            if (!did_create || !service.create_item(pin_schema_name, {}, "Ladybird passkey PIN"sv, new_vault.record, pin_record_content_type)) {
+            if (!did_create || !service.create_item(pin_schema_name, {}, BROWSER_DISPLAY_NAME " passkey PIN"sv, new_vault.record, pin_record_content_type)) {
                 finish_user_verification(verification->id, {});
                 return;
             }
@@ -955,8 +956,8 @@ private:
     static ByteString label_of(PublicKeyCredentialSource const& credential)
     {
         if (credential.user_name.has_value() && !credential.user_name->is_empty())
-            return ByteString::formatted("Ladybird passkey for {} ({})", credential.rp_id, credential.user_name->to_utf8());
-        return ByteString::formatted("Ladybird passkey for {}", credential.rp_id);
+            return ByteString::formatted(BROWSER_DISPLAY_NAME " passkey for {} ({})", credential.rp_id, credential.user_name->to_utf8());
+        return ByteString::formatted(BROWSER_DISPLAY_NAME " passkey for {}", credential.rp_id);
     }
 
     // Writes what changed in a passkey to the item that the keyring has of it.

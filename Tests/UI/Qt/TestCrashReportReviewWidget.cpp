@@ -281,7 +281,7 @@ TEST_CASE(sending_shows_its_progress_and_outcome)
 
     widget.show_sent();
     EXPECT_EQ(status_title(widget), "Report sent");
-    EXPECT_EQ(message.text(), "Thank you for helping Ladybird.");
+    EXPECT_EQ(message.text(), "Thank you for helping improve the browser.");
 }
 
 TEST_CASE(the_full_report_is_shown_in_place_of_the_review)

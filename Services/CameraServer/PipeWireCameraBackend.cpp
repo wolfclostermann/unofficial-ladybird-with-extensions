@@ -9,6 +9,7 @@
 #include <AK/NonnullOwnPtr.h>
 #include <AK/QuickSort.h>
 #include <CameraServer/CameraBackend.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 
@@ -265,7 +266,7 @@ public:
             // The camera that was chosen and none other, even when it went away before the stream reached it.
             "node.dont-fallback", "true",
             nullptr);
-        m_stream = pw_stream_new(core, "Ladybird camera", properties);
+        m_stream = pw_stream_new(core, BROWSER_DISPLAY_NAME " camera", properties);
         if (!m_stream)
             return Error::from_errno(errno);
 

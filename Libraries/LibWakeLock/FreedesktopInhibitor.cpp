@@ -11,6 +11,7 @@
 #include <AK/HashTable.h>
 #include <AK/Mutex.h>
 #include <AK/Vector.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Notifier.h>
 #include <LibCore/Timer.h>
@@ -20,7 +21,7 @@
 
 namespace WakeLock::Freedesktop {
 
-static constexpr auto application_name = "Ladybird";
+static constexpr auto application_name = BROWSER_DISPLAY_NAME;
 
 static constexpr auto portal_request_interface_name = "org.freedesktop.portal.Request";
 
