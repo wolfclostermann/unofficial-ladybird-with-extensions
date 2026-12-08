@@ -145,7 +145,9 @@ impl Exception {
     pub(crate) fn throw(self, cx: &CallContext) -> Throw {
         let vm = cx.vm();
         match self {
-            Self::Thrown(throw) => throw,
+            // NB: A value another world threw, such as an abort reason it gave, is passed through the gate like any
+            //     other value of another world that reaches script.
+            Self::Thrown(throw) => Throw::new(cross_world::value_for_world(cx, throw.value())),
             Self::TypeError(message) => thrown(vm.throw_completion_with_utf16_message(ErrorKind::TypeError, message)),
             Self::RangeError(message) => thrown(vm.throw_completion_with_utf16_message(ErrorKind::RangeError, message)),
             Self::Dom(name, message) => {

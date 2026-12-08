@@ -1,0 +1,6 @@
+the page got its own wrapper of the signal: true
+the thrown reason is not the isolated world's: true
+the thrown reason is a copy: true
+AbortSignal.reason is not the isolated world's: true
+MessageEvent.source of a discarded isolated WindowProxy: null
+the page's own reason is thrown unchanged: true
