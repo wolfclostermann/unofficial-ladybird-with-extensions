@@ -196,7 +196,9 @@ void SettingsUI::register_interfaces()
     register_interface("clearBrowsingData"_string, WebUIActivation::Consumed, [this](auto const& data) {
         clear_browsing_data(data);
     });
-    register_interface("loadPasskeys"_string, WebUIActivation::NotNeeded, [this](auto const&) {
+    // NB: Reading the passkeys can make the platform ask the user to open what keeps them, and gives the page the list,
+    //     so only the user's click asks for it.
+    register_interface("loadPasskeys"_string, WebUIActivation::Needed, [this](auto const&) {
         load_passkeys();
     });
     register_interface("removePasskey"_string, WebUIActivation::Consumed, [this](auto const& data) {
