@@ -46,7 +46,7 @@ public:
     GC::NonnullMember<JS::Realm> callback_realm;
 
     // Non-standard property used to distinguish Promise-returning callbacks in callback-related AOs
-    // NB: Kept in the embedder flags of the cell, so that the two members above fill the cell after its header.
+    // NB: Kept in the embedder flags of the cell, so that the three members above fill the cell after its header.
     OperationReturnsPromise operation_returns_promise() const { return static_cast<OperationReturnsPromise>(embedder_flags()); }
 
 private:
