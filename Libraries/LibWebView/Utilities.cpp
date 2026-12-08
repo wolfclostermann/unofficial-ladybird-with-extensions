@@ -47,15 +47,22 @@ ErrorOr<Web::HTML::SelectedFile> create_selected_file(ByteString const& file_pat
 ErrorOr<IPC::File> open_local_file_for_renderer(ByteString const& path)
 {
 #if defined(AK_OS_WINDOWS)
-    auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
+    return open_canonical_local_file_for_renderer(path);
+#else
+    return open_canonical_local_file_for_renderer(TRY(FileSystem::real_path(path)));
+#endif
+}
+
+ErrorOr<IPC::File> open_canonical_local_file_for_renderer(ByteString const& canonical_path)
+{
+#if defined(AK_OS_WINDOWS)
+    auto file = TRY(Core::File::open(canonical_path, Core::File::OpenMode::Read));
 
     // Files and directories are disk handles, while devices and pipes are not.
     if (GetFileType(to_handle(file->fd())) != FILE_TYPE_DISK)
         return Error::from_errno(EACCES);
     return IPC::File::adopt_file(move(file));
 #else
-    auto canonical_path = TRY(FileSystem::real_path(path));
-
 #    if defined(AK_OS_MACOS)
     // A /dev/fd entry opens a descriptor of the UI process, which reads as whatever file is behind it. Only the path
     // says it's on devfs, so this is checked before the open.

@@ -24,11 +24,6 @@
 #include <LibWebView/Extensions.h>
 #include <LibWebView/Utilities.h>
 
-#if defined(AK_OS_MACOS)
-#    include <fcntl.h>
-#    include <sys/param.h>
-#endif
-
 namespace WebView {
 
 String strip_json_comments(StringView json)
@@ -103,24 +98,6 @@ static ErrorOr<String> extension_id_for(JsonObject const& manifest, StringView d
     return extension_id_for_public_key(directory.bytes());
 }
 
-// The path of the file that an open descriptor refers to now, as the kernel has it, or none where the system can't say.
-static ErrorOr<Optional<ByteString>> path_of_open_file([[maybe_unused]] int fd)
-{
-#if defined(AK_OS_MACOS)
-    char buffer[MAXPATHLEN] {};
-    if (fcntl(fd, F_GETPATH, buffer) < 0)
-        return Error::from_syscall("fcntl"sv, errno);
-    return ByteString { buffer, strnlen(buffer, sizeof(buffer)) };
-#elif defined(AK_OS_LINUX)
-    // NB: A file that has lost its last name reads as "<path> (deleted)", which no check below lets through.
-    return TRY(Core::System::readlink(ByteString::formatted("/proc/self/fd/{}", fd)));
-#else
-    // FIXME: Ask Windows for the descriptor's path with GetFinalPathNameByHandle(), and the BSDs with F_KINFO or
-    //        similar. Until then a symbolic link that takes a checked name's place before the open below is followed.
-    return OptionalNone {};
-#endif
-}
-
 // Opens the file at a path in an extension's directory, if it is still inside it once the path's symbolic links are
 // resolved. Whatever decides that the file may be opened is asked again of the file's own name, as it is spelled on
 // disk, relative to the directory.
@@ -137,27 +114,31 @@ static ErrorOr<IPC::File> open_resource_in(LoadedExtension const& extension, Web
     // The path must stay in the extension's directory once its symbolic links are resolved.
     // NB: On a file system that ignores case, the path may spell the file's name otherwise than the disk does. The
     //     canonical path has the names as the disk spells them on macOS, whose realpath() asks the file system for them.
-    //     A descriptor's own path, from F_GETPATH, would do too, but for a file with several names it is any of them.
     // FIXME: Ask for the names the disk keeps on Linux and Windows too, where a file system may ignore case as well.
     auto on_disk = TRY(FileSystem::real_path(LexicalPath::join(extension.directory, path.string()).string()));
     if (!may_open_path(on_disk))
         return Error::from_errno(EACCES);
-    auto file = TRY(open_local_file_for_renderer(on_disk));
 
-    // The open resolves the path again and follows symbolic links, so a link that took one of its names' place since
-    // the check above would be followed out of the directory, or to another of its files. The file that was opened
-    // must pass the same check, by its own path, as well.
-    // NB: For a file with several names, this is any of them, so such a file may be refused that the check above let
-    //     through. Only a folder the user installed can have one: a package's files are refused below anyway.
-    auto opened_path = TRY(path_of_open_file(file.fd()));
-    if (opened_path.has_value() && !may_open_path(*opened_path))
+#if defined(AK_OS_WINDOWS)
+    // FIXME: real_path() resolves no symbolic links on Windows, and the open follows them.
+    auto file = TRY(open_local_file_for_renderer(on_disk));
+    auto opened = TRY(Core::File::fstat(file.fd()));
+#else
+    // The canonical path has no symbolic links, and it is opened as it is, one name at a time, without following any
+    // (O_NOFOLLOW), so a link that took the place of one of its names since the check above is refused rather than
+    // followed out of the directory. What that can't tell is a regular file that took the checked file's place in the
+    // meantime, by a rename or as a hard link: the file that was opened must be the very file that was there.
+    auto checked = TRY(Core::System::lstat(on_disk));
+    auto file = TRY(open_canonical_local_file_for_renderer(on_disk));
+    auto opened = TRY(Core::File::fstat(file.fd()));
+    if (opened.st_dev != checked.st_dev || opened.st_ino != checked.st_ino)
         return Error::from_errno(EACCES);
+#endif
 
     // A file the browser unpacked has only the one name. Another name would be a hard link from somewhere else, which
     // the directory's own rules would then expose.
     if (is_package_location(extension.location)) {
-        auto stat = TRY(Core::System::fstat(file.fd()));
-        if (S_ISREG(stat.st_mode) && stat.st_nlink > 1)
+        if (S_ISREG(opened.st_mode) && opened.st_nlink > 1)
             return Error::from_errno(EACCES);
     }
     return file;

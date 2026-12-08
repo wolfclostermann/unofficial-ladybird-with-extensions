@@ -27,6 +27,10 @@ WEBVIEW_API ErrorOr<Web::HTML::SelectedFile> create_selected_file(ByteString con
 // macOS, or a process information or sysfs file on Linux.
 WEBVIEW_API ErrorOr<IPC::File> open_local_file_for_renderer(ByteString const& path);
 
+// Like open_local_file_for_renderer(), for a path that is canonical already, which it does not resolve again. On POSIX
+// systems each of its names is opened without following a symbolic link, so a link where one of them was is refused.
+WEBVIEW_API ErrorOr<IPC::File> open_canonical_local_file_for_renderer(ByteString const& canonical_path);
+
 WEBVIEW_API ErrorOr<JsonObject> read_json_file(ByteString const& path);
 
 // Shown by the desktop for an inhibition of sleep, as "Playing audio on example.com". Any application can read it, so
