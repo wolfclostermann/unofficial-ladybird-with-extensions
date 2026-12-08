@@ -24,6 +24,11 @@
 #include <LibWebView/Extensions.h>
 #include <LibWebView/Utilities.h>
 
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Utf16View.h>
+#    include <AK/Windows.h>
+#endif
+
 namespace WebView {
 
 String strip_json_comments(StringView json)
@@ -98,6 +103,23 @@ static ErrorOr<String> extension_id_for(JsonObject const& manifest, StringView d
     return extension_id_for_public_key(directory.bytes());
 }
 
+#if defined(AK_OS_WINDOWS)
+// The path of an open file or directory with its symbolic links and junctions resolved, as the file system spells it.
+static ErrorOr<ByteString> final_path_of(HANDLE handle)
+{
+    Vector<wchar_t> buffer;
+    TRY(buffer.try_resize(MAX_PATH));
+    for (;;) {
+        auto length = GetFinalPathNameByHandleW(handle, buffer.data(), static_cast<DWORD>(buffer.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (length == 0)
+            return Error::from_windows_error();
+        if (length < buffer.size())
+            return Utf16View { reinterpret_cast<char16_t const*>(buffer.data()), length }.to_byte_string();
+        TRY(buffer.try_resize(length));
+    }
+}
+#endif
+
 // Opens the file at a path in an extension's directory, if it is still inside it once the path's symbolic links are
 // resolved. Whatever decides that the file may be opened is asked again of the file's own name, as it is spelled on
 // disk, relative to the directory.
@@ -120,8 +142,18 @@ static ErrorOr<IPC::File> open_resource_in(LoadedExtension const& extension, Web
         return Error::from_errno(EACCES);
 
 #if defined(AK_OS_WINDOWS)
-    // FIXME: real_path() resolves no symbolic links on Windows, and the open follows them.
+    // real_path() resolves no symbolic links or junctions on Windows, and the open follows them, so the check above
+    // saw the path as it was spelled. The file that was opened must pass it by its own final path, relative to the
+    // final path of the directory.
     auto file = TRY(open_local_file_for_renderer(on_disk));
+    auto directory = TRY(Core::File::open(extension.directory, Core::File::OpenMode::Read));
+    auto directory_path = TRY(final_path_of(to_handle(directory->fd())));
+    auto opened_path = TRY(final_path_of(to_handle(file.fd())));
+    if (!opened_path.starts_with(directory_path) || opened_path.length() <= directory_path.length() + 1 || opened_path[directory_path.length()] != '\\')
+        return Error::from_errno(EACCES);
+    auto relative_path = Web::Extensions::ResourcePath::from_manifest_string(opened_path.substring_view(directory_path.length() + 1).replace("\\"sv, "/"sv, ReplaceMode::All));
+    if (!relative_path.has_value() || !may_open(*relative_path))
+        return Error::from_errno(EACCES);
     auto opened = TRY(Core::File::fstat(file.fd()));
 #else
     // The canonical path has no symbolic links, and it is opened as it is, one name at a time, without following any
