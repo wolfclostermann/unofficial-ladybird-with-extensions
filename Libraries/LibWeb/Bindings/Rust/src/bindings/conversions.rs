@@ -1479,13 +1479,16 @@ pub(crate) fn to_window_proxy(vm: &Vm, value: Value) -> ThrowCompletionOr<CppInt
     vm.throw_completion(ErrorKind::TypeError, ErrorType::NotAnObjectOfType, &[&"WindowProxy"])
 }
 
-/// A WindowProxy converted to a JS value, as the object that scripts of the realm see for it.
+/// A WindowProxy converted to a JS value, as the object that scripts of the realm see for it, or null for that of a
+/// discarded browsing context in another world.
 pub(crate) fn window_proxy_to_js(cx: &CallContext, window_proxy: CppInterface) -> Value {
     // SAFETY: The object and the realm are live.
     let object = unsafe {
         web_bindings_window_proxy_object_in_realm(window_proxy.0.as_ptr().cast(), cx.realm().as_ptr().cast())
     };
-    let object = NonNull::new(object.cast::<Object>()).expect("a WindowProxy has an object");
+    let Some(object) = NonNull::new(object.cast::<Object>()) else {
+        return Value::NULL;
+    };
     // SAFETY: LibWeb returns a live object.
     Value::from_object(unsafe { Gc::from_non_null(object) })
 }

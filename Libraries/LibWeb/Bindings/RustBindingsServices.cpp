@@ -638,6 +638,10 @@ JSObject* web_bindings_window_proxy_object_in_realm(JSObject* object, void* real
     auto& window_proxy = *HTML::WindowProxy::from_object(*JS::HostABI::object_from_abi(object));
     if (auto browsing_context = window_proxy.associated_browsing_context())
         return JS::HostABI::object_to_abi(&browsing_context->window_proxy_for(host_defined_wrapper_world(js_realm), js_realm)->object());
+    // NB: A discarded browsing context has no WindowProxy of the realm's world to give, and the one of another world
+    //     must not reach the realm's script.
+    if (!Bindings::realms_share_values(window_proxy.object().shape().realm(), js_realm))
+        return nullptr;
     return object;
 }
 
