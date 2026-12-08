@@ -4760,6 +4760,9 @@ void finalize_a_cross_document_navigation(GC::Ref<LocalNavigable> navigable, His
                     container->set_needs_layout_update(DOM::SetNeedsLayoutReason::FinalizeACrossDocumentNavigation);
             }),
         });
+
+    if (pending_document)
+        navigable->page().did_populate_document_for_testing(pending_document->id());
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#url-and-history-update-steps

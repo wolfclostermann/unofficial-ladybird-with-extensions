@@ -262,6 +262,15 @@ public:
     // For tests of the UI process's checks: the URL the next same-document navigation reports in place of its own.
     void set_same_document_url_override_for_testing(Optional<URL::URL> url) { m_same_document_url_override_for_testing = move(url); }
     Optional<URL::URL> take_same_document_url_override_for_testing() { return exchange(m_same_document_url_override_for_testing, {}); }
+    // For tests of the UI process's checks: the next same-document navigation reports the ID of the document the next
+    // cross-document navigation populates in place of its own document's, as if that document had made it.
+    void report_populated_document_for_next_same_document_navigation_for_testing() { m_reports_populated_document_for_testing = true; }
+    void did_populate_document_for_testing(HTML::CrossProcessId document_id)
+    {
+        if (exchange(m_reports_populated_document_for_testing, false))
+            m_same_document_navigation_document_id_override_for_testing = document_id;
+    }
+    Optional<HTML::CrossProcessId> take_same_document_navigation_document_id_override_for_testing() { return exchange(m_same_document_navigation_document_id_override_for_testing, {}); }
     CSS::PreferredContrast preferred_contrast() const;
     CSS::PreferredMotion preferred_motion() const;
 
@@ -816,6 +825,8 @@ private:
     bool m_accessibility_interested { false };
     Optional<CSS::PreferredColorScheme> m_preferred_color_scheme_override_for_testing;
     Optional<URL::URL> m_same_document_url_override_for_testing;
+    bool m_reports_populated_document_for_testing { false };
+    Optional<HTML::CrossProcessId> m_same_document_navigation_document_id_override_for_testing;
     bool m_force_dark_for_local_roots { false };
 
     // The chain of containers above a document leaves this process at a hosted root, and the process holding the

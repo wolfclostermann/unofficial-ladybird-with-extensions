@@ -2999,14 +2999,21 @@ void WebContentPage::request_history_operation(Web::HTML::CrossProcessId operati
 
         // A document keeps its origin while its URL changes without a navigation, so the URL it reports is one of its
         // origin: the tab's URL, history, and every part of the browser that goes by URLs believe it. A renderer that
-        // reports another for the active document is lying, and is killed.
-        // NB: This comes before the check below, which drops such a URL without a word. A document that is no longer
-        //     the active one may have lost a race with a navigation, so that check alone drops what it reports.
-        auto const& document = navigable->active_document();
+        // reports another for the navigable's active document, or for a document populated for it to host, is lying,
+        // and is killed: a document populated for a navigation that has yet to make it active keeps its origin as well,
+        // so that is no race either.
+        // NB: This comes before the check below, which drops such a URL without a word. An ID that names no document
+        //     of this page may be that of one that lost a race with a navigation and was unloaded, so that check alone
+        //     drops what it reports.
         auto const& target = same_document->target_entry.url;
-        if (document.id() == same_document->document_id && !Web::HTML::may_change_url_within_document(document.origin(), document.creation_url(), navigable->active_session_history_entry()->url, target)) {
-            client().did_misbehave("request_history_operation"sv, "a same-document navigation to a URL of another origin"sv);
-            return;
+        auto document = navigable->document_with_id(same_document->document_id);
+        auto is_active_document = document == &navigable->active_document();
+        if (document && (is_active_document || document->host() == this)) {
+            auto const& current_url = is_active_document ? navigable->active_session_history_entry()->url : document->creation_url();
+            if (!Web::HTML::may_change_url_within_document(document->origin(), document->creation_url(), current_url, target)) {
+                client().did_misbehave("request_history_operation"sv, "a same-document navigation to a URL of another origin"sv);
+                return;
+            }
         }
 
         if (!document_may_have_url(*this, *navigable, same_document->document_id, target)) {

@@ -2441,8 +2441,16 @@ void CanonicalTraversable::finalize_a_same_document_navigation(HistoryOperation&
     //         document that is no longer active, so applying it would traverse across documents and populate the
     //         unloaded document again, replacing the one that just committed. A reload commits a new document into
     //         the same document state, so it is the document that is compared.
-    auto const& active_document = target_navigable->active_session_history_entry()->document_state->document;
-    if (!target_entry || !active_document || active_document->id() != request.document_id) {
+    //
+    // AD-HOC: targetEntry has the document state of the entry that was active when the navigation was enqueued, as
+    //         the URL and history update steps give it activeEntry's. The document whose ID the request names may
+    //         have been populated then and made active since, by a cross-document navigation ahead of this one in the
+    //         queue. Applying targetEntry would then give the old document state the new document's URL, and make an
+    //         entry active whose document state the commit has since cleared of its document. So the document state
+    //         must still be the active entry's as well.
+    auto const& active_entry = target_navigable->active_session_history_entry();
+    auto const& active_document = active_entry->document_state->document;
+    if (!target_entry || !active_document || active_document->id() != request.document_id || target_entry->document_state != active_entry->document_state) {
         finish_history_operation(operation.operation_id);
         return;
     }

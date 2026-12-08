@@ -229,6 +229,8 @@ void HistoryExecutor::finalize_same_document_navigation(GC::Ref<LocalNavigable> 
     };
     if (auto url = m_page->take_same_document_url_override_for_testing(); url.has_value())
         parameters.target_entry.url = url.release_value();
+    if (auto document_id = m_page->take_same_document_navigation_document_id_override_for_testing(); document_id.has_value())
+        parameters.document_id = *document_id;
 
     request_history_operation(
         move(parameters),

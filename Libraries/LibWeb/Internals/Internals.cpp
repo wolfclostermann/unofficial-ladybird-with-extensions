@@ -1751,6 +1751,8 @@ GC::Ref<WebIDL::Promise> Internals::send_extension_ipc_for_testing(Utf16String c
             return promise;
         }
         page().set_same_document_url_override_for_testing(url.release_value());
+        if (fields.get_bool("as_next_populated_document"sv).value_or(false))
+            page().report_populated_document_for_next_same_document_navigation_for_testing();
     } else {
         WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(vm(), Utf16String::formatted("Unknown extension IPC message: '{}'", message)));
         return promise;
