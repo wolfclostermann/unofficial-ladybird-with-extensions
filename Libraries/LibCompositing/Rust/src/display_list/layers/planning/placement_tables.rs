@@ -80,6 +80,35 @@ pub(super) fn lowest_common_ancestor_space(
     candidate
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SpacesOfRuns {
+    NoRun,
+    All(RasterSpaceIndex),
+    Several,
+}
+
+pub(super) fn spaces_of_runs_by_effect_index(
+    tree: &VisualContextTree,
+    list: &DisplayListStorage,
+    space_of_run: impl Fn(usize) -> RasterSpaceIndex,
+) -> Vec<SpacesOfRuns> {
+    let mut spaces_of_runs_by_effect_index = vec![SpacesOfRuns::NoRun; tree.effect_nodes.len()];
+    for run_index in 0..list.run_count() {
+        let space_of_run = space_of_run(run_index);
+        let mut effect = list.run(run_index).context.effect;
+        while !effect.is_none() {
+            let spaces_of_runs = &mut spaces_of_runs_by_effect_index[effect.0 as usize];
+            *spaces_of_runs = match *spaces_of_runs {
+                SpacesOfRuns::NoRun => SpacesOfRuns::All(space_of_run),
+                SpacesOfRuns::All(space) if space == space_of_run => SpacesOfRuns::All(space),
+                _ => SpacesOfRuns::Several,
+            };
+            effect = tree.effect_nodes[effect.0 as usize].parent;
+        }
+    }
+    spaces_of_runs_by_effect_index
+}
+
 type CompositeClipsOfContextInSpace = Option<Rc<[CompositeClip]>>;
 
 /// Where content is placed among the spaces at a set of anchors: the spaces, the clips that can be left to apply when
@@ -228,27 +257,9 @@ impl PlacementTables {
         tree: &VisualContextTree,
         list: &DisplayListStorage,
     ) {
-        #[derive(Clone, Copy, PartialEq)]
-        enum SpacesOfRuns {
-            NoRun,
-            All(RasterSpaceIndex),
-            Several,
-        }
-        let mut spaces_of_runs_by_effect = vec![SpacesOfRuns::NoRun; tree.effect_nodes.len()];
-        for run_index in 0..list.run_count() {
-            let context = list.run(run_index).context;
-            let space_of_run = self.deepest_space_of(context.spatial);
-            let mut effect = context.effect;
-            while !effect.is_none() {
-                let spaces_of_runs = &mut spaces_of_runs_by_effect[effect.0 as usize];
-                *spaces_of_runs = match *spaces_of_runs {
-                    SpacesOfRuns::NoRun => SpacesOfRuns::All(space_of_run),
-                    SpacesOfRuns::All(space) if space == space_of_run => SpacesOfRuns::All(space),
-                    _ => SpacesOfRuns::Several,
-                };
-                effect = tree.effect_nodes[effect.0 as usize].parent;
-            }
-        }
+        let spaces_of_runs_by_effect = spaces_of_runs_by_effect_index(tree, list, |run_index| {
+            self.deepest_space_of(list.run(run_index).context.spatial)
+        });
         let spaces = self.spaces.spaces();
         self.animated_space_holding_every_run_of_effect = spaces_of_runs_by_effect
             .into_iter()
@@ -293,7 +304,8 @@ impl PlacementTables {
 
     /// The clips that rasters of `context` in `space` leave to be applied as they are composited, in the order its
     /// clip chain names them, or none where the context cannot be rastered in the space: it does not move with the
-    /// space, an effect of it does not, or a clip that does not cannot be applied as a rect of whole device pixels.
+    /// space, an effect of it does not, or a clip that does not cannot be applied as a rect of whole device pixels, or
+    /// is in a space that the space isn't inside, where no compositing of the space happens.
     pub fn composite_clips_in(
         &self,
         tree: &VisualContextTree,
@@ -329,6 +341,11 @@ impl PlacementTables {
                 continue;
             }
             let composite_clip = composite_form?;
+            if composite_clip.raster_space_index == space
+                || !space_is_ancestor_or_self(self.spaces(), composite_clip.raster_space_index, space)
+            {
+                return None;
+            }
             if composite_clips.contains(&composite_clip) {
                 continue;
             }
@@ -513,6 +530,14 @@ impl RunsReachingOutsideTheirContext {
             inline_clip_spaces_of_runs,
             scroll_nodes_moving_scroll_bar_thumbs_of_runs,
         }
+    }
+
+    /// The spaces of the inline clips of the run's records that apply in spaces of their own, one per clip, which may
+    /// name nodes the tree does not hold.
+    pub fn inline_clip_spaces_of_run(&self, run_index: usize) -> &[SpatialNodeIndex] {
+        self.inline_clip_spaces_of_runs
+            .get(&run_index)
+            .map_or(&[], |clip_spaces| clip_spaces.as_slice())
     }
 
     /// The clips rasters of the run in `space` leave to be composited, or none where the run cannot be rastered there.

@@ -14,6 +14,7 @@
 #include <AK/Utf16FlyString.h>
 #include <LibCore/Promise.h>
 #include <LibCore/Resource.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibGC/Heap.h>
 #include <LibGfx/ImageFormats/ImageDecoder.h>
 #include <LibJS/Runtime/NativeFunction.h>
@@ -26,7 +27,6 @@
 #include <LibWeb/DOM/DocumentLoading.h>
 #include <LibWeb/DOM/IDLEventListener.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Bodies.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWeb/Fetch/Response.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -39,7 +39,6 @@
 #include <LibWeb/HTML/Parser/HTMLEncodingDetection.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/Parser/IncrementalDocumentParser.h>
-#include <LibWeb/HTML/PolicyContainers.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/SharedResourceRequest.h>
 #include <LibWeb/HTML/Window.h>
@@ -48,6 +47,7 @@
 #include <LibWeb/Platform/EventLoopPlugin.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 #include <LibWeb/XML/XMLDocumentBuilder.h>
+#include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/MimeSniff/Resource.h>
 #include <LibXML/Parser/Parser.h>
 
@@ -67,7 +67,7 @@ static void add_pdf_viewer_ready_listener(DOM::Document& document, GC::Ref<Fetch
         }),
         0, Utf16FlyString {}, &realm);
     auto callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*listener_function, realm);
-    document.add_event_listener_without_options("ladybirdviewerready"_utf16_fly_string, *DOM::IDLEventListener::create(*callback));
+    document.add_event_listener("ladybirdviewerready"_utf16_fly_string, DOM::IDLEventListener::create(*callback), {});
 }
 
 // Replaces a document's content with a simple error message.
@@ -96,7 +96,7 @@ static void convert_to_xml_error_document(DOM::Document& document, Utf16String e
 }
 
 // https://www.rfc-editor.org/rfc/rfc7303#section-3.2
-static StringView determine_xml_encoding(ReadonlyBytes data, Optional<StringView> content_encoding)
+StringView determine_xml_encoding(ReadonlyBytes data, Optional<StringView> content_encoding)
 {
     // NB: A BOM takes precedence over the transport charset, followed by the XML declaration. Return canonical
     //     encoding labels so that these views do not refer to the temporary sniffing results.
@@ -420,28 +420,17 @@ static WebIDL::ExceptionOr<GC::Ref<DOM::Document>> load_media_document(HTML::Nav
         TRY(document->body()->append_child(img_element));
         TRY(insert_title(document, url_string));
 
-    } else if (type.type() == "video"sv) {
-        auto video_element = TRY(DOM::create_element(document, HTML::TagNames::video, Namespace::HTML));
-        set_host_element_style(video_element, host_element_style);
-        video_element->set_attribute_value(HTML::AttributeNames::src, url_utf16);
-        video_element->set_attribute_value(HTML::AttributeNames::autoplay, Utf16String {});
-        video_element->set_attribute_value(HTML::AttributeNames::controls, Utf16String {});
-        TRY(document->body()->append_child(video_element));
-        TRY(insert_title(document, url_string));
-
-    } else if (type.type() == "audio"sv) {
-        auto audio_element = TRY(DOM::create_element(document, HTML::TagNames::audio, Namespace::HTML));
-        set_host_element_style(audio_element, host_element_style);
-        audio_element->set_attribute_value(HTML::AttributeNames::src, url_utf16);
-        audio_element->set_attribute_value(HTML::AttributeNames::autoplay, Utf16String {});
-        audio_element->set_attribute_value(HTML::AttributeNames::controls, Utf16String {});
-        TRY(document->body()->append_child(audio_element));
-        TRY(insert_title(document, url_string));
-
     } else {
-        // FIXME: According to https://mimesniff.spec.whatwg.org/#audio-or-video-mime-type we might have to deal with
-        //        "application/ogg" and figure out whether it's audio or video.
-        VERIFY_NOT_REACHED();
+        VERIFY(type.is_audio_or_video());
+        // An application/ogg resource may contain video as well as audio.
+        auto& tag_name = type.type() == "audio"sv ? HTML::TagNames::audio : HTML::TagNames::video;
+        auto media_element = TRY(DOM::create_element(document, tag_name, Namespace::HTML));
+        set_host_element_style(media_element, host_element_style);
+        media_element->set_attribute_value(HTML::AttributeNames::src, url_utf16);
+        media_element->set_attribute_value(HTML::AttributeNames::autoplay, Utf16String {});
+        media_element->set_attribute_value(HTML::AttributeNames::controls, Utf16String {});
+        TRY(document->body()->append_child(media_element));
+        TRY(insert_title(document, url_string));
     }
 
     auto& realm = document->relevant_settings_object().realm();
@@ -496,6 +485,7 @@ static GC::Ref<DOM::Document> load_pdf_document(HTML::NavigationParams const& na
     static NeverDestroyed<ByteBuffer> viewer_bytes { MUST(Core::Resource::load_from_uri("resource://ladybird/pdfjs/web/viewer.html"sv))->clone_data() };
 
     auto document = MUST(DOM::Document::create_and_initialize(DOM::Document::Type::HTML, "text/html"_utf16_fly_string, navigation_params));
+    document->set_is_pdf_viewer();
     // The viewer is the user agent's own page, which brings its own CSP. The PDF response's policies are for the PDF,
     // and would stop the viewer — a base-uri or script-src directive alone refuses its resources. So the viewer gets a
     // new policy container, which keeps only the insecure requests policy inherited from the container document.
@@ -553,7 +543,7 @@ bool can_load_document_with_type(MimeSniff::MimeType const& type)
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#loading-a-document
 // AD-HOC: This returns the document to create in place of the Document, which is created once navigationParams's
 //         navigable's active document is unloaded.
-GC::Ptr<HTML::DocumentToCreate> load_document(GC::Ref<HTML::NavigationParams> navigation_params, ReadonlyBytes sniff_bytes)
+GC::Ptr<HTML::DocumentToCreate> load_document(GC::Ref<HTML::NavigationParams> navigation_params, ReadonlyBytes sniff_bytes, Optional<URL::Origin> pdf_viewer_origin)
 {
     // To load a document given navigation params navigationParams, source snapshot params sourceSnapshotParams,
     // and origin initiatorOrigin, perform the following steps. They return a Document or null.
@@ -622,14 +612,16 @@ GC::Ptr<HTML::DocumentToCreate> load_document(GC::Ref<HTML::NavigationParams> na
 
     // -> "application/pdf"
     // -> "text/pdf"
-    if (type.essence() == "application/pdf"_string
-        || type.essence() == "text/pdf"_string) {
-        // AD-HOC: The PDF viewer runs with an origin of its own.
+    // AD-HOC: The PDF viewer runs with an opaque origin of its own, which the UI process gives it. That keeps the
+    //         viewers of different PDFs apart, and gives them no storage.
+    if ((type.essence() == "application/pdf"_string
+            || type.essence() == "text/pdf"_string)
+        && pdf_viewer_origin.has_value()) {
         return HTML::DocumentToCreate::create(
             navigation_params, GC::create_function(GC::Heap::the(), [](HTML::NavigationParams const& navigation_params) -> GC::Ref<DOM::Document> {
                 return load_pdf_document(navigation_params);
             }),
-            URL::Origin("resource"_string, String {}, {}));
+            pdf_viewer_origin.release_value());
     }
 
     // Otherwise, proceed onward.

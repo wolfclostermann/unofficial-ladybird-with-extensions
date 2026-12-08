@@ -8,8 +8,10 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-console-output-escapes-control-characters.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-message-port-collection.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-shared-stylesheet-memory.py ARGS $<TARGET_FILE:WebDriver> TIMEOUT 180)
+        ladybird_python_test(test-stderr-gone.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-user-agent-preset-reaches-child-frames.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-webdriver-browser-crash-recovery.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-compositor-dies-as-a-process-connects.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-compositor-reconnect.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-crash-report.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-extension-updates.py ARGS $<TARGET_FILE:WebDriver>)
@@ -18,10 +20,13 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-window-size-reaches-every-page.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-worker-error-console.py ARGS $<TARGET_FILE:ladybird>)
 
-        foreach(helper IN ITEMS Compositor ImageDecoder RequestServer)
+        foreach(helper IN ITEMS Compositor:ladybird-gpu ImageDecoder:ladybird-image RequestServer:ladybird-net)
+            string(REPLACE ":" ";" helper "${helper}")
+            list(GET helper 0 test_name)
+            list(GET helper 1 process_name)
             ladybird_python_test(test-webdriver-crash-report.py
-                NAME Test${helper}CrashReport
-                ARGS $<TARGET_FILE:WebDriver> --process ${helper}
+                NAME Test${test_name}CrashReport
+                ARGS $<TARGET_FILE:WebDriver> --process ${process_name}
             )
         endforeach()
     endif()
@@ -44,6 +49,7 @@ if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-permissions-settings.py ARGS $<TARGET_FILE:WebDriver>)
     if (PDFJS_FOUND)
         ladybird_python_test(test-webdriver-pdf-viewer-ignores-the-csp-of-its-pdf.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-pdf-viewer-has-no-storage.py ARGS $<TARGET_FILE:WebDriver>)
     endif()
     ladybird_python_test(test-webdriver-rejects-web-page-requests.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-screenshot-with-cross-site-iframe.py ARGS $<TARGET_FILE:WebDriver>)
@@ -102,17 +108,20 @@ set(TEST_SOURCES
     TestPictureInPictureWindow.cpp
     TestPlatformFeatures.cpp
     TestProfile.cpp
+    TestRecentLossCounter.cpp
+    TestScrollbarSettings.cpp
     TestSessionHistory.cpp
     TestSessionHistoryTraversalQueue.cpp
     TestSiteCompatibilityDataLoading.cpp
+    TestSleepInhibitionReason.cpp
     TestStartupSettings.cpp
     TestStorageAreaRegistry.cpp
     TestStorageJar.cpp
+    TestSystemDescription.cpp
     TestTabIndicators.cpp
     TestTabPerformanceStats.cpp
     TestWebDriverBiDiNetwork.cpp
     TestWebViewURL.cpp
-    TestWebWorkerClient.cpp
 )
 
 if (LADYBIRD_ENABLE_UPDATE_CHECK)
@@ -125,7 +134,6 @@ if (APPLE OR LINUX)
         TestCrashReportReview.cpp
         TestCrashReportStore.cpp
         TestFontService.cpp
-        TestLocalFileRoot.cpp
         TestOpenLocalFileForRenderer.cpp
         TestRendererFontService.cpp
     )
@@ -136,7 +144,7 @@ if (APPLE)
 endif()
 
 if (LINUX)
-    list(APPEND TEST_SOURCES TestAudioDaemonSocket.cpp)
+    list(APPEND TEST_SOURCES TestAudioDaemonSocket.cpp TestCameraDaemonSocket.cpp)
 endif()
 
 if ((APPLE AND NOT IOS) OR LINUX)
@@ -163,6 +171,7 @@ if (NOT WIN32)
         TestAutocomplete.cpp
         TestBeforeUnload.cpp
         TestBrowserHistoryTraversal.cpp
+        TestChildFrameReports.cpp
         TestCompositorStartup.cpp
         TestCrashOverlay.cpp
         TestCrashReportSubmission.cpp
@@ -172,6 +181,7 @@ if (NOT WIN32)
         TestFavicon.cpp
         TestFileDownloader.cpp
         TestFocusWithoutSystemFocus.cpp
+        TestFormValidationMessage.cpp
         TestGamepadExposure.cpp
         TestImageDecoderIsolation.cpp
         TestInputMethodState.cpp
@@ -190,6 +200,7 @@ if (NOT WIN32)
         TestRendererViolationReports.cpp
         TestRequestServerClientSessions.cpp
         TestRequestServerDiskCaches.cpp
+        TestRequestServerRelaunchFailure.cpp
         TestShadowTreeTooltipsAndLinks.cpp
         TestSharedWorkerHost.cpp
         TestSpareWebContentProcess.cpp
@@ -197,6 +208,7 @@ if (NOT WIN32)
         TestUserActivation.cpp
         TestViewSource.cpp
         TestWebCompatReport.cpp
+        TestWebContentRelaunchFailure.cpp
     )
     list(APPEND TEST_SOURCES ${HEADLESS_TEST_SOURCES})
 endif()

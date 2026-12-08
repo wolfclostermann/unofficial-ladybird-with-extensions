@@ -38,11 +38,13 @@
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/ValidityState.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/Infra/SerializedURL.h>
 #include <LibWeb/Layout/TextNode.h>
 #include <LibWeb/Page/EventHandler.h>
+#include <LibWeb/Page/Page.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Selection/CaretNavigation.h>
 #include <LibWeb/UIEvents/InputTypes.h>
@@ -553,6 +555,9 @@ Utf16String FormAssociatedElement::validation_message() const
         return rare_data->custom_validity_error_message;
     }
 
+    if (suffering_from_being_missing())
+        return "Complete this required field."_utf16;
+
     // FIXME: Return more specific localized messages
     return "Invalid form"_utf16;
 }
@@ -589,21 +594,44 @@ bool FormAssociatedElement::report_validity_steps()
         // 2. If report is true, then report the problems with the constraints of this element to the user. When reporting the problem with the constraints to the user,
         //    the user agent may run the focusing steps for element, and may change the scrolling position of the document, or perform some other action that brings
         //    element to the user's attention. User agents may report more than one constraint violation, if element suffers from multiple problems at once.
-        // FIXME: Does this align with other browsers?
-        if (report && element.check_visibility({})) {
-            run_focusing_steps(&element);
-            DOM::Element::ScrollIntoViewOptions scroll_options;
-            scroll_options.block = DOM::Element::ScrollLogicalPosition::Nearest;
-            scroll_options.inline_ = DOM::Element::ScrollLogicalPosition::Nearest;
-            scroll_options.behavior = DOM::Element::ScrollBehavior::Instant;
-            element.scroll_into_view(scroll_options, nullptr);
-        }
+        if (report)
+            show_validation_message();
 
         // 3. Return false.
         return false;
     }
 
     // 2. Return true.
+    return true;
+}
+
+bool FormAssociatedElement::show_validation_message()
+{
+    auto& element = form_associated_element_to_html_element();
+    auto validation_anchor = face_rare_data().validation_anchor.ptr();
+    auto& anchor = validation_anchor ? *validation_anchor : element;
+    if (!anchor.check_visibility({}))
+        return false;
+    run_focusing_steps(&anchor);
+    // A focus handler can hide the anchor. Keep the focus decision, and omit the prompt for the hidden field.
+    if (!anchor.check_visibility({}))
+        return true;
+    DOM::Element::ScrollIntoViewOptions options;
+    options.block = DOM::Element::ScrollLogicalPosition::Nearest;
+    options.inline_ = DOM::Element::ScrollLogicalPosition::Nearest;
+    options.behavior = DOM::Element::ScrollBehavior::Instant;
+    anchor.scroll_into_view(options, nullptr);
+
+    auto& document = anchor.document();
+    auto navigable = document.navigable();
+    if (!navigable || !document.is_fully_active() || !anchor.is_connected())
+        return false;
+    auto message = element.is_form_associated_custom_element() ? face_validation_message() : validation_message();
+    if (message.is_empty())
+        return false;
+    auto rect = anchor.get_bounding_client_rect();
+    auto position = navigable->to_page_position(CSSPixelPoint { rect.left(), rect.bottom() });
+    document.page().client().page_did_show_validation_message(navigable->local_root()->id(), position, move(message));
     return true;
 }
 
@@ -819,6 +847,17 @@ void FormAssociatedElement::RareData::visit_edges(JS::Cell::Visitor& visitor)
             visitor.visit(file);
         },
         [](auto&) { });
+}
+
+void FormAssociatedTextControlElement::set_value_was_last_changed_by_user_edit(bool value)
+{
+    if (m_value_was_last_changed_by_user_edit == value)
+        return;
+    m_value_was_last_changed_by_user_edit = value;
+
+    // NB: The minlength and maxlength constraints only apply to a value that a user edit changed last, so this can
+    //     change which validity pseudo-classes match, even when the value itself stays the same.
+    CSS::Invalidation::invalidate_style_after_validity_change(text_control_to_html_element());
 }
 
 // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-textarea/input-relevant-value
@@ -1093,6 +1132,11 @@ WebIDL::ExceptionOr<void> FormAssociatedTextControlElement::set_range_text(Utf16
     if (end > relevant_value_length)
         end = relevant_value_length;
 
+    // NB: Edits, undo, and redo replace text through here too, so only a call from script is a script's change. And
+    //     a replacement that leaves the value as it was doesn't change who changed it last.
+    if (the_relevant_value.substring_view(start, end - start) != replacement)
+        set_value_was_last_changed_by_user_edit(selection_source != SelectionSource::DOM);
+
     // 7. Let selection start be the current value of the selectionStart attribute.
     auto selection_start = this->selection_start();
 
@@ -1302,6 +1346,14 @@ void FormAssociatedTextControlElement::handle_insert(Utf16FlyString const& input
     auto text_node = form_associated_element_to_text_node();
     if (!text_node || !static_cast<FormAssociatedElement&>(text_control_to_html_element()).is_mutable())
         return;
+
+    // NB: A script can insert text on its own, such as with execCommand(), and that is not the user typing.
+    if (!text_control_to_html_element().document().is_inside_script_edit_on_its_own()) {
+        if (auto* input = as_if<HTMLInputElement>(text_control_to_html_element()))
+            input->user_typed_in_web_authentication_field();
+        else if (auto* textarea = as_if<HTMLTextAreaElement>(text_control_to_html_element()))
+            textarea->user_typed_in_web_authentication_field();
+    }
 
     Utf16View data_for_insertion = data;
     Optional<Utf16String> truncated_data_for_insertion;
@@ -1682,6 +1734,7 @@ void FormAssociatedTextControlElement::move_cursor_to_end_of_paragraph(CollapseS
 void FormAssociatedTextControlElement::move_cursor_by_page(bool forward, CollapseSelection collapse)
 {
     auto& element = text_control_to_html_element();
+    TemporaryExecutionContext temporary_execution_context { element.document().relevant_settings_object() };
     Layout::ForcedReadScope read { element.document() };
     element.document().update_layout_if_needed_for_node(element, DOM::UpdateLayoutReason::CursorLineNavigation);
     auto* layout = element.layout_node(read);
@@ -1695,7 +1748,14 @@ void FormAssociatedTextControlElement::move_cursor_by_page(bool forward, Collaps
 #ifdef AK_OS_MACOS
     distance = max(distance, page_height - 40);
 #endif
-    move_cursor_on_lines(forward ? Layout::RustFFI::FfiTextCaretMovement::NextPage : Layout::RustFFI::FfiTextCaretMovement::PreviousPage, collapse, max(distance, 1));
+    distance = max(distance, 1);
+
+    // NB: Moving the cursor by a page scrolls the text control by the same page, so the cursor keeps its place in the
+    //     view. Extending the selection by a page only reveals its end, as any selection change does.
+    if (collapse == CollapseSelection::Yes)
+        element.set_scroll_top(element.scroll_top() + (forward ? distance : -distance));
+
+    move_cursor_on_lines(forward ? Layout::RustFFI::FfiTextCaretMovement::NextPage : Layout::RustFFI::FfiTextCaretMovement::PreviousPage, collapse, distance);
 }
 
 void FormAssociatedTextControlElement::move_cursor_to_physical_line_boundary(bool left, CollapseSelection collapse)

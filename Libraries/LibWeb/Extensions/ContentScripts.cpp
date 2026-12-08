@@ -19,6 +19,8 @@
 #include <LibJS/Runtime/VM.h>
 #include <LibJS/ScriptCompilation.h>
 #include <LibJS/SourceCode.h>
+#include <LibFetch/Fetch/Fetching/ExtensionHooks.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWeb/Bindings/HostDefined.h>
@@ -30,7 +32,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Extensions/ContentScripts.h>
 #include <LibWeb/Extensions/ExtensionContext.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
@@ -198,6 +199,12 @@ ErrorOr<void> set_extensions_from_json(StringView json)
     }
 
     extensions() = move(new_extensions);
+
+    // NB: Fetch is in LibFetch, which does not link LibWeb, and asks about extensions through these hooks.
+    Fetch::Fetching::set_extension_hooks({
+        .request_bypasses_content_security_policy = request_bypasses_content_security_policy,
+        .request_bypasses_cors = request_bypasses_cors,
+    });
     return {};
 }
 

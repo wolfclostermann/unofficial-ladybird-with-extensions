@@ -67,7 +67,6 @@ class WEB_API HTMLInputElement final
     , public PopoverTargetAttributes
     , public AutocompleteElement {
     WEB_WRAPPABLE(HTMLInputElement, HTMLElement);
-    GC_DECLARE_ALLOCATOR(HTMLInputElement);
     AUTOCOMPLETE_ELEMENT(HTMLElement, HTMLInputElement);
 
 public:
@@ -129,7 +128,10 @@ public:
     void did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state);
     void did_pick_date(Optional<Utf16String> picked_value);
     bool has_date_picker() const;
+    void show_the_picker_if_applicable();
     bool handle_date_time_field_key(UIEvents::KeyCode, u32 modifiers, u32 code_point);
+    bool handle_range_key(UIEvents::KeyCode, u32 modifiers);
+    void start_slider_drag(CSSPixelPoint viewport_position);
     void activate_last_date_time_field();
     void update_date_time_fields_for_step();
 
@@ -164,6 +166,9 @@ public:
     WebIDL::ExceptionOr<void> set_max_length(WebIDL::Long);
 
     WebIDL::Long min_length() const;
+
+    virtual bool suffering_from_being_too_long() const override;
+    virtual bool suffering_from_being_too_short() const override;
     WebIDL::ExceptionOr<void> set_min_length(WebIDL::Long);
 
     WebIDL::UnsignedLong size() const;
@@ -319,7 +324,7 @@ public:
     bool is_allowed_to_be_readonly() const;
 
 private:
-    HTMLInputElement(DOM::Document&, DOM::QualifiedName);
+    explicit HTMLInputElement(DOM::RustMadePrefix);
 
     void type_attribute_changed(TypeAttributeState old_state, TypeAttributeState new_state);
     RadioButtonGroupRegistry* radio_button_group_registry();
@@ -328,12 +333,7 @@ private:
     virtual void prepare_for_style_computation() override { create_shadow_tree_if_needed(); }
     virtual bool needs_preparation_for_style_computation() const override { return true; }
 
-    virtual bool is_presentational_hint(Utf16FlyString const&) const override;
-    virtual void apply_presentational_hints(Vector<CSS::StyleProperty>&) const override;
     virtual EventResult handle_return_key(Utf16FlyString const& ui_input_type) override;
-
-    // ^DOM::Node
-    virtual bool is_html_input_element() const final { return true; }
 
     // ^DOM::EventTarget
     virtual void did_lose_focus() override;
@@ -468,9 +468,14 @@ private:
     void update_slider_ticks();
     GC::Ptr<DOM::Element> m_slider_runnable_track;
     GC::Ptr<DOM::Element> m_slider_progress_element;
+    GC::Ptr<DOM::Element> m_slider_thumb_container;
     GC::Ptr<DOM::Element> m_slider_thumb;
     GC::Ptr<DOM::Element> m_slider_ticks_element;
     Vector<double> m_slider_tick_positions;
+    void set_slider_value_from_position(CSSPixelPoint viewport_position);
+    void end_slider_drag();
+    GC::Ptr<DOM::IDLEventListener> m_slider_drag_mousemove_listener;
+    GC::Ptr<DOM::IDLEventListener> m_slider_drag_mouseup_listener;
 
     GC::Ptr<DecodedImageData> image_data() const;
     GC::Ptr<SharedResourceRequest> m_resource_request;
@@ -521,12 +526,5 @@ private:
     bool is_number_mismatching_step(double number) const;
     bool is_in_same_radio_button_group_as(HTML::HTMLInputElement const&) const;
 };
-
-}
-
-namespace Web::DOM {
-
-template<>
-inline bool Node::fast_is<HTML::HTMLInputElement>() const { return is_html_input_element(); }
 
 }

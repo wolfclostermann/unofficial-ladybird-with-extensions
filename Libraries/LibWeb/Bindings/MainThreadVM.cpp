@@ -16,6 +16,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Platform/ThreadQoS.h>
 #include <LibCore/ThreadEventQueue.h>
+#include <LibFetch/Fetch/Engine/WholeBodyTransport.h>
 #include <LibGC/CellAllocator.h>
 #include <LibGC/DeferGC.h>
 #include <LibGC/Heap.h>
@@ -46,10 +47,9 @@
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/ContentSecurityPolicy/BlockingAlgorithms.h>
-#include <LibWeb/ContentSecurityPolicy/Directives/KeywordSources.h>
-#include <LibWeb/ContentSecurityPolicy/Directives/Names.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
+#include <LibWeb/DOM/RootedNodeList.h>
 #include <LibWeb/Fetch/Fetching/BodyStreamPullSource.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/FileAPI/BlobURLStore.h>
@@ -85,6 +85,8 @@
 #include <LibWeb/WebAssembly/WebAssembly.h>
 #include <LibWeb/WebIDL/AbstractOperations.h>
 #include <LibWeb/WebIDL/ExceptionOrUtils.h>
+#include <LibWebCommon/ContentSecurityPolicy/Directives/KeywordSources.h>
+#include <LibWebCommon/ContentSecurityPolicy/Directives/Names.h>
 #include <LibWebCommon/Page/QueuedInputEvent.h>
 
 namespace Web::Bindings {
@@ -186,11 +188,9 @@ static void install_async_wait_hooks(JS::VM& vm)
     hooks.wake = [](void* context, JS::AsyncWaitQueue const* queue) {
         auto reference = make<AsyncWaitQueueReference>(queue);
         auto& weak_loop = static_cast<AsyncWaitEventLoop*>(context)->loop;
-        if (auto loop = weak_loop->take()) {
-            loop->deferred_invoke([reference = move(reference)] {
-                JS::VM::dispatch_async_wait_queue(reference->queue);
-            });
-        }
+        weak_loop->deferred_invoke([reference = move(reference)] {
+            JS::VM::dispatch_async_wait_queue(reference->queue);
+        });
     };
     hooks.destroy = [](void* context) {
         delete static_cast<AsyncWaitEventLoop*>(context);
@@ -242,6 +242,7 @@ void initialize_agent(HTML::AgentType type)
     if (type == HTML::AgentType::SimilarOriginWindow) {
         VERIFY(!main_thread_vm_ptr());
         main_thread_vm_ptr() = new_vm;
+        DOM::register_rust_rooted_node_lists();
     } else {
         ++s_worker_agent_count;
         ladybird_did_start_short_lived_thread();
@@ -373,12 +374,7 @@ void initialize_agent(HTML::AgentType type)
                 auto& global_object = settings_object.global_object();
                 auto& realm = settings_object.realm();
                 HTML::queue_global_task(HTML::Task::Source::DOMManipulation, global_object, GC::create_function(GC::Heap::the(), GC::captures(global, promise, realm), [](auto& global, auto& promise, auto& realm) {
-                    HTML::PromiseRejectionEventInit event_init {
-                        {}, // Initialize the inherited EventInit
-                        /* .promise = */ promise,
-                        /* .reason = */ promise.result(),
-                    };
-                    auto promise_rejection_event = HTML::PromiseRejectionEvent::create(realm.global_object(), HTML::EventNames::rejectionhandled, event_init);
+                    auto promise_rejection_event = HTML::create_promise_rejection_event(realm, HTML::EventNames::rejectionhandled, {}, promise, promise.result());
                     // AD-HOC: The event reaches only the listeners of the world whose promise it is (see DOM::Event).
                     promise_rejection_event->bind_to_world_of(promise.shape().realm());
                     global.dispatch_event(promise_rejection_event);
@@ -905,6 +901,7 @@ void shut_down_agent()
     for (;;) {
         if (ResourceLoader::is_initialized())
             ResourceLoader::the().stop_all_requests();
+        Fetch::Engine::WholeBodyTransport::stop_all_on_this_thread();
         if (!event_queue.has_pending_events())
             break;
         event_queue.process();
@@ -920,6 +917,7 @@ void shut_down_agent()
 
     // NB: What this agent used is of no use to this process unless another worker comes along, which may be never. What
     //     this thread's allocator still holds goes back when the thread exits.
+    Fetch::Engine::WholeBodyTransport::forget_all_on_this_thread();
     ak_kmalloc_collect();
     ladybird_did_end_short_lived_thread();
 

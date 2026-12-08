@@ -23,8 +23,8 @@ CallbackType::CallbackType(JS::Object& callback, HTML::EnvironmentSettingsObject
     : callback(callback)
     , callback_context(callback_context)
     , callback_realm(callback_realm)
-    , operation_returns_promise(operation_returns_promise)
 {
+    set_embedder_flags(to_underlying(operation_returns_promise));
 }
 
 CallbackType::CallbackType(JS::Object& callback, JS::Realm& callback_context, OperationReturnsPromise operation_returns_promise)

@@ -73,7 +73,7 @@ NonnullRefPtr<ComputedStyleWorkingSet> ComputedStyleWorkingSet::create_with_base
     return working_set;
 }
 
-NonnullRefPtr<ComputedStyleWorkingSet> ComputedStyleWorkingSet::create_for_animation_update(void const* record, ComputedValuesFFI::AnimatedOverlay const* overlay)
+NonnullRefPtr<ComputedStyleWorkingSet> ComputedStyleWorkingSet::create_for_animation_update(StyleEngineFFI::Record const* record, ComputedValuesFFI::AnimatedOverlay const* overlay)
 {
     auto working_set = create_over_record(StyleRecordRef { record });
     if (overlay) {
@@ -437,7 +437,6 @@ ValueComparingNonnullRefPtr<Gfx::FontCascadeList const> ComputedStyleWorkingSet:
                 .font_synthesis = font_synthesis(),
             });
         m_cached_computed_font_list_scope = tree_scope;
-        VERIFY(!m_cached_computed_font_list->is_empty());
     }
 
     return *m_cached_computed_font_list;
@@ -538,6 +537,8 @@ u8 ComputedStyleWorkingSet::font_synthesis() const
         synthesis |= StyleEngineFFI::FONT_SYNTHESIS_STYLE_NONE << StyleEngineFFI::FONT_SYNTHESIS_STYLE_SHIFT;
     else if (style == Keyword::ObliqueOnly)
         synthesis |= StyleEngineFFI::FONT_SYNTHESIS_STYLE_OBLIQUE_ONLY << StyleEngineFFI::FONT_SYNTHESIS_STYLE_SHIFT;
+    if (property(PropertyID::FontSynthesisSmallCaps).to_keyword() == Keyword::None)
+        synthesis |= StyleEngineFFI::FONT_SYNTHESIS_NO_SMALL_CAPS;
     return synthesis;
 }
 

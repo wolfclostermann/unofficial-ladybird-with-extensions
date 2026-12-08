@@ -14,6 +14,8 @@
  */
 
 #include <AK/NeverDestroyed.h>
+#include <LibCore/MimeData.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibGC/Heap.h>
 #include <LibGfx/DecodedImageFrame.h>
 #include <LibJS/Runtime/Date.h>
@@ -33,8 +35,6 @@
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleValues/ColorFunctionStyleValue.h>
 #include <LibWeb/CSS/StyleValues/DisplayStyleValue.h>
-#include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
-#include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
 #include <LibWeb/CSS/StyleValues/NumberStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ElementFactory.h>
@@ -44,7 +44,6 @@
 #include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/Editing/EditingHistory.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/Dates.h>
 #include <LibWeb/HTML/DecodedImageData.h>
@@ -75,7 +74,6 @@
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/Infra/CharacterTypes.h>
 #include <LibWebCommon/MimeSniff/MimeType.h>
-#include <LibWebCommon/MimeSniff/Resource.h>
 
 namespace {
 
@@ -98,8 +96,6 @@ bool is_integral_multiple(double value, double step)
 
 namespace Web::HTML {
 
-GC_DEFINE_ALLOCATOR(HTMLInputElement);
-
 static GC::Ref<DOM::Event> create_event_for_element(HTMLElement& element, Utf16FlyString const& event_name, DOM::EventInit const& event_init = {})
 {
     return DOM::Event::create(
@@ -108,8 +104,8 @@ static GC::Ref<DOM::Event> create_event_for_element(HTMLElement& element, Utf16F
         HighResolutionTime::current_high_resolution_time(relevant_global_object(element)));
 }
 
-HTMLInputElement::HTMLInputElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : HTMLElement(document, move(qualified_name))
+HTMLInputElement::HTMLInputElement(DOM::RustMadePrefix prefix)
+    : HTMLElement(prefix)
 {
 }
 
@@ -148,8 +144,11 @@ void HTMLInputElement::visit_edges(Cell::Visitor& visitor)
     visitor.visit(m_selected_files);
     visitor.visit(m_slider_runnable_track);
     visitor.visit(m_slider_progress_element);
+    visitor.visit(m_slider_thumb_container);
     visitor.visit(m_slider_thumb);
     visitor.visit(m_slider_ticks_element);
+    visitor.visit(m_slider_drag_mousemove_listener);
+    visitor.visit(m_slider_drag_mouseup_listener);
     visitor.visit(m_resource_request);
 }
 
@@ -403,30 +402,30 @@ FileFilter HTMLInputElement::parse_accept_attribute() const
 }
 
 // https://html.spec.whatwg.org/multipage/input.html#show-the-picker,-if-applicable
-static void show_the_picker_if_applicable(HTMLInputElement& element)
+void HTMLInputElement::show_the_picker_if_applicable()
 {
     // To show the picker, if applicable for an input element element:
 
     // 1. If element's relevant global object does not have transient activation, then return.
-    auto* relevant_window = window_from_global_object(relevant_global_object(element));
+    auto* relevant_window = window_from_global_object(relevant_global_object(*this));
     if (!relevant_window)
         return;
     if (!relevant_window->has_transient_activation())
         return;
 
     // 2. If element is not mutable, then return.
-    if (!element.is_mutable())
+    if (!is_mutable())
         return;
 
     // 3. Consume user activation given element's relevant global object.
     relevant_window->consume_user_activation();
 
     // 4. If element does not support a picker, then return.
-    if (!element.supports_a_picker())
+    if (!supports_a_picker())
         return;
 
     // 5. If element is an input element and element's type attribute is in the File Upload state, then run these steps in parallel:
-    if (element.type_state() == HTMLInputElement::TypeAttributeState::FileUpload) {
+    if (type_state() == TypeAttributeState::FileUpload) {
         // NOTE: These steps cannot be fully implemented here, and must be done in the PageClient when the response comes back from the PageHost
         //       See: ViewImplementation::on_request_file_picker, Page::did_request_file_picker(), Page::file_picker_closed()
 
@@ -441,12 +440,12 @@ static void show_the_picker_if_applicable(HTMLInputElement& element)
             //    Files can be from the filesystem or created on the fly, e.g., a picture taken from a camera connected
             //    to the user's device.
             // 2. Wait for the user to have made their selection.
-            auto accepted_file_types = element.parse_accept_attribute();
-            auto allow_multiple_files = element.has_attribute(HTML::AttributeNames::multiple) ? AllowMultipleFiles::Yes : AllowMultipleFiles::No;
-            auto weak_element = GC::Weak<HTMLInputElement> { element };
+            auto accepted_file_types = parse_accept_attribute();
+            auto allow_multiple_files = has_attribute(HTML::AttributeNames::multiple) ? AllowMultipleFiles::Yes : AllowMultipleFiles::No;
+            auto weak_element = GC::Weak<HTMLInputElement> { *this };
 
-            element.set_is_open(true);
-            element.document().page().did_request_file_picker(weak_element, accepted_file_types, allow_multiple_files);
+            set_is_open(true);
+            document().page().did_request_file_picker(weak_element, accepted_file_types, allow_multiple_files);
         }
         // 4. If dismissed is true or if the user dismissed the prompt without changing their selection,
         //    then queue an element task on the user interaction task source given element to fire an event named cancel at element,
@@ -466,15 +465,15 @@ static void show_the_picker_if_applicable(HTMLInputElement& element)
     //    (If this closes a file selection picker, then per the above that will lead to firing either input and change
     //    events, or a cancel event.)
     else {
-        if (element.type_state() == HTMLInputElement::TypeAttributeState::Color) {
-            auto weak_element = GC::Weak<HTMLInputElement> { element };
-            element.set_is_open(true);
-            element.document().page().did_request_color_picker(weak_element, element.value_as_color());
-        } else if (element.has_date_picker()) {
-            auto weak_element = GC::Weak<HTMLInputElement> { element };
-            element.set_is_open(true);
-            element.document().page().did_request_date_picker(weak_element, element.type().to_utf16_string(), element.value(),
-                element.get_attribute(AttributeNames::min).value_or({}), element.get_attribute(AttributeNames::max).value_or({}));
+        if (type_state() == TypeAttributeState::Color) {
+            auto weak_element = GC::Weak<HTMLInputElement> { *this };
+            set_is_open(true);
+            document().page().did_request_color_picker(weak_element, value_as_color());
+        } else if (has_date_picker()) {
+            auto weak_element = GC::Weak<HTMLInputElement> { *this };
+            set_is_open(true);
+            document().page().did_request_date_picker(weak_element, type().to_utf16_string(), value(),
+                get_attribute(AttributeNames::min).value_or({}), get_attribute(AttributeNames::max).value_or({}));
         }
     }
 }
@@ -504,7 +503,7 @@ WebIDL::ExceptionOr<void> HTMLInputElement::show_picker()
     }
 
     // 4. Show the picker, if applicable, for this.
-    show_the_picker_if_applicable(*this);
+    show_the_picker_if_applicable();
     return {};
 }
 
@@ -551,7 +550,7 @@ WebIDL::ExceptionOr<void> HTMLInputElement::run_input_activation_behavior(DOM::E
         // 3. Submit the element's form owner from the element with userInvolvement set to event's user navigation involvement.
         TRY(form->submit_form(*this, { .user_involvement = user_navigation_involvement(event) }));
     } else if (type_state() == TypeAttributeState::FileUpload || type_state() == TypeAttributeState::Color) {
-        show_the_picker_if_applicable(*this);
+        show_the_picker_if_applicable();
     }
     // https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image):input-activation-behavior
     else if (type_state() == TypeAttributeState::ImageButton) {
@@ -598,9 +597,11 @@ WebIDL::ExceptionOr<void> HTMLInputElement::run_input_activation_behavior(DOM::E
     return {};
 }
 
-void HTMLInputElement::did_edit_text_node(Utf16FlyString const& input_type, Optional<Utf16String> const& data, Utf16View)
+void HTMLInputElement::did_edit_text_node(Utf16FlyString const& input_type, Optional<Utf16String> const& data, Utf16View previous_value)
 {
     m_dirty_value = true;
+    if (relevant_value() != previous_value)
+        set_value_was_last_changed_by_user_edit(true);
     m_has_uncommitted_changes = true;
 
     CSS::Invalidation::invalidate_style_after_validity_change(*this);
@@ -663,13 +664,17 @@ void HTMLInputElement::did_select_files(Span<SelectedFile> selected_files, Multi
     for (auto& selected_file : selected_files) {
         auto contents = selected_file.take_contents();
 
-        auto mime_type = MimeSniff::Resource::sniff(contents);
-
         // FIXME: The FileAPI should use ByteString for file names.
         auto file_name = selected_file.name();
 
+        // INTEROP: Other engines take the type of a selected file from its name, and leave it empty when the name does
+        //          not say. Sniffing the contents would type an SVG image as text/plain.
+        auto mime_type = Core::guess_mime_type_based_on_filename(file_name.to_utf8());
+        if (mime_type == "application/octet-stream"sv || mime_type.starts_with("extra/"sv))
+            mime_type = {};
+
         // FIXME: Fill in other fields (e.g. last_modified).
-        auto file = FileAPI::File::create(contents, file_name, Utf16String::from_ascii_without_validation(mime_type.essence().bytes()));
+        auto file = FileAPI::File::create(contents, file_name, Utf16String::from_ascii_without_validation(mime_type.bytes()));
         files->add_file(file);
     }
 
@@ -760,6 +765,7 @@ WebIDL::ExceptionOr<void> HTMLInputElement::set_relevant_value(Utf16View value)
     // https://html.spec.whatwg.org/multipage/input.html#number-state-(type=number)
     // If the user agent provides a user interface for selecting a number, then the value must be set to the best
     // representation of the number representing the user's selection as a floating-point number.
+    auto old_value = move(m_value);
     if (type_state() == TypeAttributeState::Number) {
         m_value = {};
         if (auto parsed = parse_floating_point_number(value); parsed.has_value() && isfinite(*parsed))
@@ -767,6 +773,10 @@ WebIDL::ExceptionOr<void> HTMLInputElement::set_relevant_value(Utf16View value)
     } else {
         m_value = value_sanitization_algorithm(value);
     }
+
+    // AD-HOC: Changing the value may change which validity pseudo-classes match.
+    if (m_value != old_value)
+        CSS::Invalidation::invalidate_style_after_validity_change(*this);
 
     update_text_input_decorations();
     return {};
@@ -792,6 +802,7 @@ WebIDL::ExceptionOr<void> HTMLInputElement::set_value(Utf16View value)
 
         // 3. Set the element's dirty value flag to true.
         m_dirty_value = true;
+        set_value_was_last_changed_by_user_edit(false);
 
         // 4. Invoke the value sanitization algorithm, if the element's type attribute's current state defines one.
         auto sanitized_value = value_sanitization_algorithm(value);
@@ -1381,8 +1392,8 @@ void HTMLInputElement::create_text_input_shadow_tree()
             }),
             0, Utf16FlyString {}, &HTML::relevant_realm(*this));
         auto step_up_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*up_callback_function, HTML::relevant_realm(*this));
-        m_up_button_element->add_event_listener_without_options(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(step_up_callback));
-        m_up_button_element->add_event_listener_without_options(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback));
+        m_up_button_element->add_event_listener(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(step_up_callback), {});
+        m_up_button_element->add_event_listener(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback), {});
 
         // Down button
         m_down_button_element = MUST(DOM::create_element(document(), HTML::TagNames::button, Namespace::HTML));
@@ -1408,8 +1419,8 @@ void HTMLInputElement::create_text_input_shadow_tree()
             }),
             0, Utf16FlyString {}, &HTML::relevant_realm(*this));
         auto step_down_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*down_callback_function, HTML::relevant_realm(*this));
-        m_down_button_element->add_event_listener_without_options(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(step_down_callback));
-        m_down_button_element->add_event_listener_without_options(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback));
+        m_down_button_element->add_event_listener(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(step_down_callback), {});
+        m_down_button_element->add_event_listener(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback), {});
     }
 
     if (has_date_picker()) {
@@ -1434,12 +1445,12 @@ void HTMLInputElement::create_text_input_shadow_tree()
 
         auto open_picker_function = JS::NativeFunction::create(
             HTML::relevant_realm(*this), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](auto& self, JS::VM&) {
-                show_the_picker_if_applicable(self);
+                self.show_the_picker_if_applicable();
                 return JS::js_undefined();
             }),
             0, Utf16FlyString {}, &HTML::relevant_realm(*this));
         auto open_picker_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*open_picker_function, HTML::relevant_realm(*this));
-        picker_indicator->add_event_listener_without_options(UIEvents::EventNames::click, DOM::IDLEventListener::create(open_picker_callback));
+        picker_indicator->add_event_listener(UIEvents::EventNames::click, DOM::IDLEventListener::create(open_picker_callback), {});
     }
 
     update_text_input_shadow_tree();
@@ -1487,14 +1498,14 @@ void HTMLInputElement::create_file_input_shadow_tree()
     m_file_label->set_attribute_value(HTML::AttributeNames::style, "padding-left: 4px;"_utf16);
 
     auto on_button_click = GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](auto& self, JS::VM&) {
-        show_the_picker_if_applicable(self);
+        self.show_the_picker_if_applicable();
         return JS::js_undefined();
     });
 
     auto& realm = HTML::relevant_realm(*this);
     auto on_button_click_function = JS::NativeFunction::create(realm, on_button_click, 0, Utf16FlyString {}, &realm);
     auto on_button_click_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(on_button_click_function, realm);
-    m_file_button->add_event_listener_without_options(UIEvents::EventNames::click, DOM::IDLEventListener::create(on_button_click_callback));
+    m_file_button->add_event_listener(UIEvents::EventNames::click, DOM::IDLEventListener::create(on_button_click_callback), {});
 
     update_file_input_shadow_tree();
 
@@ -1517,6 +1528,34 @@ void HTMLInputElement::update_file_input_shadow_tree()
     } else {
         m_file_label->string_replace_all(Utf16String::formatted("No {} selected.", files_label));
     }
+}
+
+static Optional<double> slider_fraction_at_position(DOM::Element& track, DOM::Element& thumb, CSSPixelPoint viewport_position)
+{
+    Layout::ForcedReadScope read { track.document() };
+    track.document().update_layout_if_needed_for_node(track, DOM::UpdateLayoutReason::ElementGetClientRects);
+    auto* track_node = track.layout_node(read);
+    auto* thumb_node = thumb.layout_node(read);
+    if (!track_node || !Painting::has_committed_box(*track_node))
+        return {};
+
+    auto offset = Painting::mouse_event_offset(*track_node, viewport_position);
+    auto writing_mode = track_node->writing_mode();
+    bool horizontal = writing_mode == CSS::WritingMode::HorizontalTb;
+    auto track_length = horizontal ? Painting::content_width(*track_node) : Painting::content_height(*track_node);
+    CSSPixels thumb_length;
+    if (thumb_node && Painting::has_committed_box(*thumb_node)) {
+        auto thumb_rect = Painting::absolute_border_box_rect(*thumb_node);
+        thumb_length = horizontal ? thumb_rect.width() : thumb_rect.height();
+    }
+    auto travel = track_length - thumb_length;
+    if (travel <= 0)
+        return {};
+    double pointer = (horizontal ? offset.x() : offset.y()).to_double();
+    double fraction = clamp((pointer - thumb_length.to_double() / 2) / travel.to_double(), 0.0, 1.0);
+    if ((track_node->direction() == CSS::Direction::Rtl) != (writing_mode == CSS::WritingMode::SidewaysLr))
+        return 1 - fraction;
+    return fraction;
 }
 
 void HTMLInputElement::create_range_input_shadow_tree()
@@ -1542,118 +1581,121 @@ void HTMLInputElement::create_range_input_shadow_tree()
     MUST(m_slider_runnable_track->append_child(*m_slider_progress_element));
     m_slider_progress_element->set_associated_shadow_host_pseudo_element(CSS::PseudoElement::SliderFill);
 
+    // Keep the thumb's positioning grid inside the track so pages can style the track's display.
+    m_slider_thumb_container = MUST(DOM::create_element(document(), HTML::TagNames::div, Namespace::HTML));
+    m_slider_thumb_container->set_attribute_value(HTML::AttributeNames::style, "display: grid; grid-template-rows: minmax(0, 1fr); inline-size: 100%; block-size: 100%; align-items: inherit;"_utf16);
+    MUST(m_slider_runnable_track->append_child(*m_slider_thumb_container));
+
     m_slider_thumb = MUST(DOM::create_element(document(), HTML::TagNames::div, Namespace::HTML));
-    MUST(m_slider_runnable_track->append_child(*m_slider_thumb));
+    MUST(m_slider_thumb_container->append_child(*m_slider_thumb));
     m_slider_thumb->set_associated_shadow_host_pseudo_element(CSS::PseudoElement::SliderThumb);
 
     m_slider_ticks_element = nullptr;
     m_slider_tick_positions.clear();
     update_slider_shadow_tree_elements();
+}
 
-    auto keydown_callback_function = JS::NativeFunction::create(
-        HTML::relevant_realm(*this), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](HTMLInputElement& self, JS::VM& vm) {
-            if (self.type_state() != TypeAttributeState::Range)
-                return JS::js_undefined();
-            if (!self.allowed_value_step().has_value())
-                return JS::js_undefined();
-            auto key_value = MUST(vm.argument(0).get(vm, "key"_utf16_fly_string));
-            if (!key_value.is_string())
-                return JS::js_undefined();
-            auto key = key_value.as_string().utf16_string_view();
+bool HTMLInputElement::handle_range_key(UIEvents::KeyCode key, u32 modifiers)
+{
+    if (type_state() != TypeAttributeState::Range || !is_mutable() || !allowed_value_step().has_value())
+        return false;
+    if (modifiers & (UIEvents::Mod_Alt | UIEvents::Mod_Ctrl | UIEvents::Mod_Super))
+        return false;
 
-            if (key == u"ArrowLeft"sv || key == u"ArrowDown"sv)
-                MUST(self.step_down());
-            if (key == u"PageDown"sv)
-                MUST(self.step_down(10));
+    auto value_before_key = value();
+    switch (key) {
+    case UIEvents::KeyCode::Key_Left:
+    case UIEvents::KeyCode::Key_Down:
+        MUST(step_down());
+        break;
+    case UIEvents::KeyCode::Key_PageDown:
+        MUST(step_down(10));
+        break;
+    case UIEvents::KeyCode::Key_Right:
+    case UIEvents::KeyCode::Key_Up:
+        MUST(step_up());
+        break;
+    case UIEvents::KeyCode::Key_PageUp:
+        MUST(step_up(10));
+        break;
+    default:
+        return false;
+    }
 
-            if (key == u"ArrowRight"sv || key == u"ArrowUp"sv)
-                MUST(self.step_up());
-            if (key == u"PageUp"sv)
-                MUST(self.step_up(10));
+    if (value() != value_before_key)
+        user_interaction_did_change_input_value();
+    return true;
+}
 
-            self.user_interaction_did_change_input_value();
-            return JS::js_undefined();
-        }),
-        0, Utf16FlyString {}, &HTML::relevant_realm(*this));
-    auto keydown_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*keydown_callback_function, HTML::relevant_realm(*this));
-    add_event_listener_without_options(UIEvents::EventNames::keydown, DOM::IDLEventListener::create(keydown_callback));
+void HTMLInputElement::start_slider_drag(CSSPixelPoint viewport_position)
+{
+    if (type_state() != TypeAttributeState::Range || !is_mutable())
+        return;
 
-    auto wheel_callback_function = JS::NativeFunction::create(
-        HTML::relevant_realm(*this), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](HTMLInputElement& self, JS::VM& vm) {
-            if (self.type_state() != TypeAttributeState::Range)
+    end_slider_drag();
+    set_slider_value_from_position(viewport_position);
+
+    auto& realm = HTML::relevant_realm(*this);
+    auto mousemove_callback_function = JS::NativeFunction::create(
+        realm, GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](HTMLInputElement& self, JS::VM& vm) {
+            auto* event = vm.argument(0).is_object() ? Bindings::impl_from<UIEvents::MouseEvent>(&vm.argument(0).as_object()) : nullptr;
+            if (!event || !event->is_trusted())
                 return JS::js_undefined();
-            if (!self.allowed_value_step().has_value())
+            if (!self.is_mutable()) {
+                self.end_slider_drag();
                 return JS::js_undefined();
-            auto delta_y_value = MUST(vm.argument(0).get(vm, "deltaY"_utf16_fly_string));
-            if (!delta_y_value.is_finite_number())
-                return JS::js_undefined();
-            if (delta_y_value.as_double() > 0) {
-                MUST(self.step_down());
-            } else {
-                MUST(self.step_up());
             }
-            self.user_interaction_did_change_input_value();
+            auto x = event->client_x();
+            auto y = event->client_y();
+            if (isfinite(x) && isfinite(y))
+                self.set_slider_value_from_position({ CSSPixels::nearest_value_for(x), CSSPixels::nearest_value_for(y) });
             return JS::js_undefined();
         }),
-        0, Utf16FlyString {}, &HTML::relevant_realm(*this));
-    auto wheel_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*wheel_callback_function, HTML::relevant_realm(*this));
-    add_event_listener_without_options(UIEvents::EventNames::wheel, DOM::IDLEventListener::create(wheel_callback));
+        0, Utf16FlyString {}, &realm);
+    m_slider_drag_mousemove_listener = DOM::IDLEventListener::create(GC::Heap::the().allocate<WebIDL::CallbackType>(*mousemove_callback_function, realm));
 
-    auto update_slider_by_mouse = GC::create_function<void(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](HTMLInputElement& self, JS::VM& vm) {
-        if (self.type_state() != TypeAttributeState::Range)
-            return;
-        auto event = vm.argument(0).is_object()
-            ? Bindings::impl_from<UIEvents::MouseEvent>(&vm.argument(0).as_object())
-            : nullptr;
-        if (!event)
-            return;
-        auto client_x = event->client_x();
-        if (!isfinite(client_x))
-            return;
-        auto rect = self.get_bounding_client_rect().to_type<double>();
-        if (rect.width() <= 0)
-            return;
-        double minimum = *self.min();
-        double maximum = *self.max();
-        if (minimum > maximum)
-            return;
-        auto relative_x = client_x - rect.left();
-        MUST(self.set_value_as_number(mix(minimum, maximum, relative_x / rect.width())));
-        self.user_interaction_did_change_input_value();
-    });
-
-    auto mousedown_callback_function = JS::NativeFunction::create(
-        HTML::relevant_realm(*this), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this, update_slider_by_mouse), [](HTMLInputElement& self, auto& update_slider_by_mouse, JS::VM& vm) {
-            update_slider_by_mouse->function()(vm);
-
-            auto mousemove_callback_function = JS::NativeFunction::create(
-                HTML::relevant_realm(self), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(update_slider_by_mouse), [](auto& update_slider_by_mouse, JS::VM& vm) {
-                    update_slider_by_mouse->function()(vm);
-                    return JS::js_undefined();
-                }),
-                0, Utf16FlyString {}, &HTML::relevant_realm(self));
-            auto mousemove_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*mousemove_callback_function, HTML::relevant_realm(self));
-            auto mousemove_listener = DOM::IDLEventListener::create(mousemove_callback);
-            auto& window = relevant_window(self);
-            window.add_event_listener_without_options(UIEvents::EventNames::mousemove, mousemove_listener);
-
-            auto mouseup_callback_function = JS::NativeFunction::create(
-                HTML::relevant_realm(self), GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(self, mousemove_listener), [](HTMLInputElement& self, auto& mousemove_listener, JS::VM&) {
-                    auto& window = relevant_window(self);
-                    window.remove_event_listener_without_options(UIEvents::EventNames::mousemove, mousemove_listener);
-                    return JS::js_undefined();
-                }),
-                0, Utf16FlyString {}, &HTML::relevant_realm(self));
-            auto mouseup_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*mouseup_callback_function, HTML::relevant_realm(self));
-            DOM::EventTarget::AddEventListenerOptions mouseup_listener_options;
-            mouseup_listener_options.once = true;
-            window.add_event_listener(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback), mouseup_listener_options);
-
+    auto mouseup_callback_function = JS::NativeFunction::create(
+        realm, GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(GC::Heap::the(), GC::captures(*this), [](HTMLInputElement& self, JS::VM& vm) {
+            auto* event = vm.argument(0).is_object() ? Bindings::impl_from<DOM::Event>(&vm.argument(0).as_object()) : nullptr;
+            if (event && event->is_trusted())
+                self.end_slider_drag();
             return JS::js_undefined();
         }),
-        0, Utf16FlyString {}, &HTML::relevant_realm(*this));
-    auto mousedown_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*mousedown_callback_function, HTML::relevant_realm(*this));
-    add_event_listener_without_options(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(mousedown_callback));
+        0, Utf16FlyString {}, &realm);
+    m_slider_drag_mouseup_listener = DOM::IDLEventListener::create(GC::Heap::the().allocate<WebIDL::CallbackType>(*mouseup_callback_function, realm));
+
+    auto& window = relevant_window(*this);
+    window.add_event_listener(UIEvents::EventNames::mousemove, m_slider_drag_mousemove_listener, {});
+    window.add_event_listener(UIEvents::EventNames::mouseup, m_slider_drag_mouseup_listener, {});
+}
+
+void HTMLInputElement::set_slider_value_from_position(CSSPixelPoint viewport_position)
+{
+    if (type_state() != TypeAttributeState::Range || !m_slider_runnable_track || !m_slider_thumb)
+        return;
+    auto fraction = slider_fraction_at_position(*m_slider_runnable_track, *m_slider_thumb, viewport_position);
+    if (!fraction.has_value())
+        return;
+    double minimum = *min();
+    double maximum = *max();
+    if (minimum > maximum)
+        return;
+    auto value_before_move = value();
+    // NB: Weight the bounds rather than scale maximum - minimum, which overflows for bounds near the double limits.
+    MUST(set_value_as_number(minimum * (1 - *fraction) + maximum * *fraction));
+    if (value() != value_before_move)
+        user_interaction_did_change_input_value();
+}
+
+void HTMLInputElement::end_slider_drag()
+{
+    auto& window = relevant_window(*this);
+    if (m_slider_drag_mousemove_listener)
+        window.remove_event_listener(UIEvents::EventNames::mousemove, m_slider_drag_mousemove_listener, {});
+    if (m_slider_drag_mouseup_listener)
+        window.remove_event_listener(UIEvents::EventNames::mouseup, m_slider_drag_mouseup_listener, {});
+    m_slider_drag_mousemove_listener = nullptr;
+    m_slider_drag_mouseup_listener = nullptr;
 }
 
 void HTMLInputElement::user_interaction_did_change_input_value(Utf16FlyString const& input_type, Optional<Utf16String> const& data)
@@ -1686,7 +1728,7 @@ void HTMLInputElement::update_slider_shadow_tree_elements()
     double value = convert_string_to_number(value_sanitization_algorithm(m_value)).value_or(0);
     double minimum = *min();
     double maximum = *max();
-    double position = (value - minimum) / (maximum - minimum) * 100;
+    double position = maximum > minimum ? (value - minimum) / (maximum - minimum) * 100 : 0;
 
     // NB: The thumb travels between the ends of the track without overhanging them, and the fill reaches its center.
     //     The fill assumes the 16px thumb width from the UA style sheet.
@@ -1699,37 +1741,31 @@ void HTMLInputElement::update_slider_shadow_tree_elements()
     bool const is_native = !style || style->appearance() != CSS::Appearance::None;
 
     if (m_slider_runnable_track) {
+        // The thumb occupies the middle column. The two outer columns share its travel along the inline axis.
+        auto columns = Utf16String::formatted("minmax(0, {}fr) auto minmax(0, {}fr)", position, 100 - position);
+        MUST(m_slider_thumb_container->style()->set_property(CSS::PropertyID::GridTemplateColumns, columns.utf16_view()));
         MUST(m_slider_runnable_track->style()->set_property(CSS::PropertyID::BorderRadius, is_native ? u"2px"sv : u"0"sv));
         // NB: A slider with `appearance: none` draws no band for its track, and its track wraps the thumb, so that a
         //     thumb of any size sits in the middle of the slider. An author who sizes the track positions the thumb
         //     on it themselves.
+        MUST(m_slider_runnable_track->style()->set_property(CSS::PropertyID::AlignItems, is_native ? u"center"sv : u"start"sv));
         if (is_native) {
-            (void)MUST(m_slider_runnable_track->style()->remove_property(CSS::PropertyID::Height));
+            (void)MUST(m_slider_runnable_track->style()->remove_property(CSS::PropertyID::BlockSize));
             (void)MUST(m_slider_runnable_track->style()->remove_property(CSS::PropertyID::BackgroundColor));
         } else {
-            MUST(m_slider_runnable_track->style()->set_property(CSS::PropertyID::Height, "auto"_utf16));
+            MUST(m_slider_runnable_track->style()->set_property(CSS::PropertyID::BlockSize, "auto"_utf16));
             MUST(m_slider_runnable_track->style()->set_property(CSS::PropertyID::BackgroundColor, "transparent"_utf16));
         }
     }
 
     if (m_slider_progress_element) {
-        auto width = Utf16String::formatted("calc({}% + {}px)", position, thumb_width / 2 - thumb_offset);
-        MUST(m_slider_progress_element->style()->set_property(CSS::PropertyID::Width, width.utf16_view()));
+        auto inline_size = Utf16String::formatted("calc({}% + {}px)", position, thumb_width / 2 - thumb_offset);
+        MUST(m_slider_progress_element->style()->set_property(CSS::PropertyID::InlineSize, inline_size.utf16_view()));
         auto fill_color = is_native ? (enabled() ? u"AccentColor"sv : u"GrayText"sv) : u"transparent"sv;
         MUST(m_slider_progress_element->style()->set_property(CSS::PropertyID::BackgroundColor, fill_color));
     }
 
     update_slider_ticks();
-
-    if (m_slider_thumb) {
-        // NB: The thumb moves back by the same fraction of its own width, whatever width an author gives it. On the
-        //     band of a native slider, it's centered by its own height.
-        auto margin_left = Utf16String::formatted("{}%", position);
-        MUST(m_slider_thumb->style()->set_property(CSS::PropertyID::MarginLeft, margin_left.utf16_view()));
-        auto translate = Utf16String::formatted("{}% {}", -position, is_native ? "-50%"sv : "0"sv);
-        MUST(m_slider_thumb->style()->set_property(CSS::PropertyID::Translate, translate.utf16_view()));
-        MUST(m_slider_thumb->style()->set_property(CSS::PropertyID::Top, is_native ? u"50%"sv : u"0"sv));
-    }
 }
 
 // NB: A native slider marks the values its suggestions source element suggests with ticks below its track, at the
@@ -1769,16 +1805,16 @@ void HTMLInputElement::update_slider_ticks()
     }
     if (!m_slider_ticks_element) {
         m_slider_ticks_element = MUST(DOM::create_element(document(), HTML::TagNames::div, Namespace::HTML));
-        m_slider_ticks_element->set_attribute_value(HTML::AttributeNames::style, "position: absolute; inset-inline: 0; top: calc(100% + 2px); height: 4px; pointer-events: none;"_utf16);
+        m_slider_ticks_element->set_attribute_value(HTML::AttributeNames::style, "position: absolute; inset-inline: 0; inset-block-start: calc(100% + 2px); block-size: 4px; pointer-events: none;"_utf16);
         // NB: The ticks go before the thumb in tree order, so the thumb paints over them.
-        m_slider_runnable_track->insert_before(*m_slider_ticks_element, m_slider_thumb);
+        m_slider_runnable_track->insert_before(*m_slider_ticks_element, m_slider_thumb_container);
     }
 
     static constexpr double thumb_width = 16;
     m_slider_ticks_element->replace_all(nullptr);
     for (auto position : m_slider_tick_positions) {
         auto tick = MUST(DOM::create_element(document(), HTML::TagNames::div, Namespace::HTML));
-        tick->set_attribute_value(HTML::AttributeNames::style, Utf16String::formatted("position: absolute; left: calc({}% + {}px); width: 1px; height: 100%; background-color: color-mix(in srgb, CanvasText 40%, transparent);", position, thumb_width / 2 - thumb_width * position / 100 - 0.5));
+        tick->set_attribute_value(HTML::AttributeNames::style, Utf16String::formatted("position: absolute; inset-inline-start: calc({}% + {}px); inline-size: 1px; block-size: 100%; background-color: color-mix(in srgb, CanvasText 40%, transparent);", position, thumb_width / 2 - thumb_width * position / 100 - 0.5));
         MUST(m_slider_ticks_element->append_child(tick));
     }
 }
@@ -1791,6 +1827,8 @@ void HTMLInputElement::suggestions_source_element_did_change()
 
 void HTMLInputElement::did_receive_focus()
 {
+    web_authentication_field_received_focus(document().last_focus_trigger());
+
     if (!m_date_time_fields.is_empty()) {
         // NB: Keyboard focus starts at the first field; a click picks the field it lands on.
         if (document().last_focus_trigger() == FocusTrigger::Key)
@@ -1868,6 +1906,7 @@ void HTMLInputElement::form_associated_element_attribute_changed(Utf16FlyString 
     } else if (name == HTML::AttributeNames::value) {
         if (!m_dirty_value) {
             auto old_value = move(m_value);
+            set_value_was_last_changed_by_user_edit(false);
 
             if (value.has_value())
                 m_value = value_sanitization_algorithm(*value);
@@ -1977,6 +2016,7 @@ void HTMLInputElement::type_attribute_changed(TypeAttributeState old_state, Type
         else
             m_value = {};
         m_dirty_value = false;
+        set_value_was_last_changed_by_user_edit(false);
     }
 
     // 3. Otherwise, if the previous state of the element's type attribute put the value IDL attribute in any mode other
@@ -2509,6 +2549,7 @@ void HTMLInputElement::reset_algorithm()
     // The reset algorithm for input elements is to set its user validity, dirty value flag, and dirty checkedness flag back to false,
     m_user_validity = false;
     m_dirty_value = false;
+    set_value_was_last_changed_by_user_edit(false);
 
     // set the value of the element to the value of the value content attribute, if there is one, or the empty string otherwise,
     auto old_value = move(m_value);
@@ -2662,77 +2703,6 @@ EventResult HTMLInputElement::handle_return_key(Utf16FlyString const&)
     return EventResult::Handled;
 }
 
-bool HTMLInputElement::is_presentational_hint(Utf16FlyString const& name) const
-{
-    if (Base::is_presentational_hint(name))
-        return true;
-
-    if (type_state() != TypeAttributeState::ImageButton)
-        return false;
-
-    return first_is_one_of(name,
-        HTML::AttributeNames::align,
-        HTML::AttributeNames::border,
-        HTML::AttributeNames::height,
-        HTML::AttributeNames::hspace,
-        HTML::AttributeNames::vspace,
-        HTML::AttributeNames::width);
-}
-
-void HTMLInputElement::apply_presentational_hints(Vector<CSS::StyleProperty>& properties) const
-{
-    Base::apply_presentational_hints(properties);
-
-    if (type_state() != TypeAttributeState::ImageButton)
-        return;
-
-    for_each_attribute([&](Utf16FlyString const& name, Utf16View value) {
-        if (name == HTML::AttributeNames::align) {
-            // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
-            // When an embed, iframe, img, or object element, or an input element whose type attribute is in the Image Button state,
-            // has an align attribute whose value is an ASCII case-insensitive match for the string "center" or the string "middle",
-            // the user agent is expected to act as if the element's 'vertical-align' property was set to a value that aligns the
-            // vertical middle of the element with the parent element's baseline.
-            if (value.equals_ignoring_ascii_case(u"center"sv) || value.equals_ignoring_ascii_case(u"middle"sv))
-                properties.append({ .property_id = CSS::PropertyID::VerticalAlign, .value = CSS::KeywordStyleValue::create(CSS::Keyword::LibwebBaselineMiddle) });
-        } else if (name == HTML::AttributeNames::border) {
-            if (auto parsed_value = parse_non_negative_integer(value); parsed_value.has_value()) {
-                auto width_style_value = CSS::LengthStyleValue::create(CSS::Length::make_px(*parsed_value));
-                properties.append({ .property_id = CSS::PropertyID::BorderTopWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderRightWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderBottomWidth, .value = width_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderLeftWidth, .value = width_style_value });
-
-                auto border_style_value = CSS::KeywordStyleValue::create(CSS::Keyword::Solid);
-                properties.append({ .property_id = CSS::PropertyID::BorderTopStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderRightStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderBottomStyle, .value = border_style_value });
-                properties.append({ .property_id = CSS::PropertyID::BorderLeftStyle, .value = border_style_value });
-            }
-        } else if (name == HTML::AttributeNames::height) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::Height, .value = *parsed_value });
-            }
-        }
-        // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:maps-to-the-dimension-property
-        else if (name == HTML::AttributeNames::hspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginLeft, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginRight, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::vspace) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::MarginTop, .value = *parsed_value });
-                properties.append({ .property_id = CSS::PropertyID::MarginBottom, .value = *parsed_value });
-            }
-        } else if (name == HTML::AttributeNames::width) {
-            if (auto parsed_value = parse_dimension_value(value)) {
-                properties.append({ .property_id = CSS::PropertyID::Width, .value = *parsed_value });
-            }
-        }
-    });
-}
-
 // https://html.spec.whatwg.org/multipage/input.html#the-input-element%3Aconcept-node-clone-ext
 WebIDL::ExceptionOr<void> HTMLInputElement::cloned(DOM::Node& copy, bool subtree) const
 {
@@ -2743,6 +2713,7 @@ WebIDL::ExceptionOr<void> HTMLInputElement::cloned(DOM::Node& copy, bool subtree
     auto& input_clone = as<HTMLInputElement>(copy);
     input_clone.m_value = m_value;
     input_clone.m_dirty_value = m_dirty_value;
+    input_clone.set_value_was_last_changed_by_user_edit(value_was_last_changed_by_user_edit());
     input_clone.m_checked = m_checked;
     input_clone.m_dirty_checkedness = m_dirty_checkedness;
     input_clone.m_indeterminateness = m_indeterminateness;
@@ -2880,6 +2851,52 @@ WebIDL::ExceptionOr<void> HTMLInputElement::set_max_length(WebIDL::Long value)
     // The maxLength IDL attribute must reflect the maxlength content attribute, limited to only non-negative numbers.
     set_attribute_value(HTML::AttributeNames::maxlength, Utf16String::from_utf8(TRY(convert_non_negative_integer_to_string(value))));
     return {};
+}
+
+// https://html.spec.whatwg.org/multipage/input.html#do-not-apply
+static bool minlength_and_maxlength_apply(HTMLInputElement::TypeAttributeState state)
+{
+    switch (state) {
+    case HTMLInputElement::TypeAttributeState::Text:
+    case HTMLInputElement::TypeAttributeState::Search:
+    case HTMLInputElement::TypeAttributeState::Telephone:
+    case HTMLInputElement::TypeAttributeState::URL:
+    case HTMLInputElement::TypeAttributeState::Email:
+    case HTMLInputElement::TypeAttributeState::Password:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#setting-minimum-input-length-requirements:-the-minlength-attribute
+bool HTMLInputElement::suffering_from_being_too_short() const
+{
+    if (!minlength_and_maxlength_apply(type_state()))
+        return false;
+
+    // Constraint validation: If an element has a minimum allowed value length, its dirty value flag is true, its value
+    // was last changed by a user edit (as opposed to a change made by a script), its value is not the empty string, and
+    // the length of the element's API value is less than the element's minimum allowed value length, then the element
+    // is suffering from being too short.
+    auto minimum_length = min_length();
+    return minimum_length >= 0 && m_dirty_value && value_was_last_changed_by_user_edit() && !m_value.is_empty()
+        && m_value.length_in_code_units() < static_cast<size_t>(minimum_length);
+}
+
+// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#limiting-user-input-length:-the-maxlength-attribute
+bool HTMLInputElement::suffering_from_being_too_long() const
+{
+    if (!minlength_and_maxlength_apply(type_state()))
+        return false;
+
+    // Constraint validation: If an element has a maximum allowed value length, its dirty value flag is true, its value
+    // was last changed by a user edit (as opposed to a change made by a script), and the length of the element's API
+    // value is greater than the element's maximum allowed value length, then the element is suffering from being too
+    // long.
+    auto maximum_length = max_length();
+    return maximum_length >= 0 && m_dirty_value && value_was_last_changed_by_user_edit()
+        && m_value.length_in_code_units() > static_cast<size_t>(maximum_length);
 }
 
 // https://html.spec.whatwg.org/multipage/input.html#dom-input-minlength

@@ -42,6 +42,9 @@ public:
     // The value itself, for steps of the implementation that never hand it to script.
     JS::Value get_without_world_check() const { return m_value; }
 
+    // What the value knows of the object it keeps, or null, for the Rust bindings to keep the same value.
+    WorldSafeValueState* state() const { return m_state.ptr(); }
+
     void visit_edges(GC::Cell::Visitor&) const;
 
 private:

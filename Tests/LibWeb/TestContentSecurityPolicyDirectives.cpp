@@ -6,7 +6,7 @@
 
 #include <AK/StringBuilder.h>
 #include <LibTest/TestCase.h>
-#include <LibWeb/ContentSecurityPolicy/Policy.h>
+#include <LibWebCommon/ContentSecurityPolicy/Policy.h>
 #include <LibWebCommon/ContentSecurityPolicy/SerializedPolicyDirectives.h>
 
 using namespace Web::ContentSecurityPolicy;

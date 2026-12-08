@@ -28,7 +28,6 @@ use crate::html::message_port::MessagePort;
 
 /// The union MessageEventSource of HTML/MessageEvent.idl, whose members the bindings convert.
 #[derive(Clone, Copy, Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) enum MessageEventSource {
     WindowProxy(CppInterface),
     MessagePort(Ref<MessagePort>),
@@ -71,7 +70,6 @@ enum MessageEventOrigin {
 }
 
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 struct MessageEventState {
     // NB: Script of any world can read the data of an event it gets, such as a message the page posts to itself that
     //     a content script listens for, so the data is kept per world.
@@ -86,7 +84,6 @@ struct MessageEventState {
 
 // https://html.spec.whatwg.org/multipage/comms.html#messageevent
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct MessageEvent {
     event: CppEvent,
     state: GcRefCell<MessageEventState>,

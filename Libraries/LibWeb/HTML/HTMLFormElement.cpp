@@ -56,10 +56,8 @@ extern "C" {
 void web_html_form_element_submittable_elements(JSObject* form, void* elements, void (*on_element)(void*, DOM::Element*));
 }
 
-GC_DEFINE_ALLOCATOR(HTMLFormElement);
-
-HTMLFormElement::HTMLFormElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : HTMLElement(document, move(qualified_name))
+HTMLFormElement::HTMLFormElement(DOM::RustMadePrefix prefix)
+    : HTMLElement(prefix)
 {
 }
 
@@ -187,11 +185,7 @@ WebIDL::ExceptionOr<void> HTMLFormElement::submit_form(GC::Ref<HTMLElement> subm
         // 6. Let shouldContinue be the result of firing an event named submit at form using SubmitEvent, with the
         //    submitter attribute initialized to submitterButton, the bubbles attribute initialized to true, and the
         //    cancelable attribute initialized to true.
-        SubmitEventInit event_init {};
-        event_init.submitter = submitter_button;
-        event_init.bubbles = true;
-        event_init.cancelable = true;
-        auto submit_event = SubmitEvent::create(EventNames::submit, event_init, HighResolutionTime::current_high_resolution_time(relevant_global_object(*this)));
+        auto submit_event = create_submit_event(relevant_realm(*this), EventNames::submit, { .bubbles = true, .cancelable = true }, submitter_button);
         bool should_continue = dispatch_event(*submit_event);
 
         // 7. Set form's firing submission events to false.
@@ -706,18 +700,9 @@ bool HTMLFormElement::interactively_validate_constraints()
     //     - User agents may report more than one constraint violation.
     //     - User agents may coalesce related constraint violation reports if appropriate (e.g. if multiple radio buttons in a group are marked as required, only one error need be reported).
     //     - If one of the controls is not being rendered (e.g. it has the hidden attribute set), then user agents may report a script error.
-    // FIXME: Does this align with other browsers?
-    auto first_invalid_control = unhandled_invalid_controls.first_matching([](auto control) {
-        return control->check_visibility({});
-    });
-    if (first_invalid_control.has_value()) {
-        auto control = first_invalid_control.release_value();
-        run_focusing_steps(control);
-        DOM::Element::ScrollIntoViewOptions scroll_options;
-        scroll_options.block = DOM::Element::ScrollLogicalPosition::Nearest;
-        scroll_options.inline_ = DOM::Element::ScrollLogicalPosition::Nearest;
-        scroll_options.behavior = DOM::Element::ScrollBehavior::Instant;
-        control->scroll_into_view(scroll_options, nullptr);
+    for (auto& control : unhandled_invalid_controls) {
+        if (as<FormAssociatedElement>(*control).show_validation_message())
+            break;
     }
 
     // 4. Return a negative result.
@@ -1088,6 +1073,14 @@ void HTMLFormElement::plan_to_navigate_to(URL::URL url, DocumentResource post_re
         HTML::main_thread_event_loop().task_queue().remove_tasks_matching([this](Task const& task) {
             return &task == m_planned_navigation.ptr();
         });
+    }
+
+    // AD-HOC: Cancel the target navigable's queued javascript: URL navigations so that this navigation takes precedence
+    //         over them, as Chrome and Firefox do. See https://github.com/whatwg/html/issues/12120 and
+    //         https://github.com/whatwg/html/issues/12607.
+    if (url.scheme() != "javascript"sv) {
+        if (auto* local_target_navigable = as_if<LocalNavigable>(*target_navigable))
+            local_target_navigable->cancel_queued_javascript_url_navigations();
     }
 
     // 4. Queue an element task on the DOM manipulation task source given the form element and the following steps:

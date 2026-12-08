@@ -54,6 +54,4 @@ private:
     Bindings::WorldSafeValue m_state;
 };
 
-bool can_have_its_url_rewritten(DOM::Document const& document, URL::URL const& target_url);
-
 }

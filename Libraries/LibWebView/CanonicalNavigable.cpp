@@ -198,7 +198,7 @@ Web::HTML::PreparedNavigationDescriptor CanonicalNavigable::prepare_navigation_f
 }
 
 // Continue the navigate algorithm at step 9 with the values prepared by steps 1-7.
-void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, NavigationInitiator initiator, RefPtr<WebContentPage> source_page, LocalFileAccess local_file_access)
+void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, NavigationInitiator initiator, RefPtr<WebContentPage> source_page)
 {
     auto& traversable = top_level_traversable();
     auto const& url = navigation.url;
@@ -364,7 +364,6 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         .state = CanonicalNavigation::CheckingIfUnloadingIsCanceled { move(start_request) },
         .page = worker,
         .source_page = move(source_page),
-        .local_file_access = move(local_file_access),
     });
     worker->async_set_ongoing_navigation(id(), navigation_id);
     worker->begin_navigation_unload_check(*this, navigation_id);
@@ -612,33 +611,40 @@ void CanonicalNavigable::run_activation_notification_steps_for_active_document(H
     auto& document = active_document();
 
     // 2. Let windows be « document's relevant global object ».
-    Vector<NonnullRefPtr<CanonicalDocument>> windows { document };
+    // NB: Each window is held as the navigable it is the active window of, since that navigable's replicated state
+    //     carries the window's sticky activation.
+    Vector<CanonicalNavigable const*> windows { this };
 
     // 3. Extend windows with the active window of each of document's ancestor navigables.
     for (auto const* ancestor = parent(); ancestor; ancestor = ancestor->parent())
-        windows.append(ancestor->active_document());
+        windows.append(ancestor);
 
     // 4. Extend windows with the active window of each of document's descendant navigables, filtered to include only
     //    those navigables whose active document's origin is same origin with document's origin.
     for_each_in_subtree([&](CanonicalNavigable const& descendant) {
-        auto& descendant_document = descendant.active_document();
-        if (descendant_document.origin().is_same_origin(document.origin()))
-            windows.append(descendant_document);
+        if (descendant.active_document().origin().is_same_origin(document.origin()))
+            windows.append(&descendant);
         return IterationDecision::Continue;
     });
 
-    // 5. For each window in windows:
-    // NB: The page hosting the window's document runs steps 5.1 and 5.2. Running them again for the same input changes
-    //     nothing, so a window already notified for it is skipped.
-    for (auto const& window : windows) {
+    // 5. For each window of windows:
+    for (auto const* navigable : windows) {
+        auto& window_document = navigable->active_document();
+
+        // 3. Set window's has sticky activation to true.
+        navigable->give_sticky_activation_to_window_of(window_document);
+
         // NB: The UI process keeps the activation that may authorise privileged browser actions itself, for every window,
         //     including those whose page ran the steps.
         if (is_privileged_user_gesture == IsPrivilegedUserGesture::Yes)
-            window->set_last_privileged_user_activation(MonotonicTime::now());
-        if (notified_document_ids.set(window->id()) != HashSetResult::InsertedNewEntry)
+            window_document.set_last_privileged_user_activation(MonotonicTime::now());
+
+        // NB: The page hosting the window's document runs the steps for its own copy of the window. Running them again
+        //     for the same input changes nothing, so a window already notified for it is skipped.
+        if (notified_document_ids.set(window_document.id()) != HashSetResult::InsertedNewEntry)
             continue;
-        if (auto const& host = window->host())
-            host->notify_about_user_activation(window->id());
+        if (auto const& host = window_document.host())
+            host->notify_about_user_activation(window_document.id());
     }
 }
 
@@ -922,26 +928,6 @@ static Optional<String> origin_of_sandboxed_document(CanonicalNavigable const& n
     return {};
 }
 
-// The inherited root is settled before a process is chosen, so that reusing a process can't combine roots.
-static Optional<LocalFileRoot> local_file_root_to_host(CanonicalNavigable const& navigable, CanonicalDocument const& document)
-{
-    if (document.is_local_file_content())
-        return document.local_file_root();
-    auto const& url = document.creation_url();
-    if (!document.origin().is_file_origin() && !Web::HTML::url_matches_about_srcdoc(url) && url.scheme() != "data"sv)
-        return {};
-    for (auto const* ancestor = navigable.parent(); ancestor; ancestor = ancestor->parent()) {
-        if (auto const& root = ancestor->active_document().local_file_root(); root.has_value())
-            return root;
-    }
-    return {};
-}
-
-static bool may_read_local_files_under(WebContentClient const& process, Optional<LocalFileRoot> const& root)
-{
-    return !root.has_value() || process.local_file_roots() == Vector { *root };
-}
-
 static RefPtr<WebContentClient> lowest_process_hosting_only_tabs_like(CanonicalDocument const& document, BrowsingSession const& session)
 {
     RefPtr<WebContentClient> process;
@@ -1043,7 +1029,7 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
             return process;
         return Web::HTML::url_matches_about_blank(document.creation_url()) ? process : nullptr;
     }
-    auto process_has_hosted_local_file_content = process && process->may_read_local_files();
+    auto process_has_hosted_local_file_content = process && process->has_hosted_local_file_content();
     auto process_has_hosted_web_ui = process && process->hosted_web_ui().has_value();
 
     if (document.web_ui_host().has_value())
@@ -1052,12 +1038,11 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
         return process && process->may_speak_for_extension(*extension_id) ? process : nullptr;
     if (auto const& extension_id = document.sandboxed_page_of_extension(); extension_id.has_value())
         return process && process->hosts_only_sandboxed_pages_of_extension(*extension_id) ? process : nullptr;
-    auto root = local_file_root_to_host(*this, document);
     if (document.is_local_file_content())
-        return process && may_read_local_files_under(*process, root) ? process : nullptr;
+        return process_has_hosted_local_file_content ? process : nullptr;
     if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui && !process_has_hosted_an_extension)
         return process;
-    if (process_has_hosted_local_file_content && document.origin().is_file_origin() && may_read_local_files_under(*process, root))
+    if (process_has_hosted_local_file_content && document.origin().is_file_origin())
         return process;
 
     // An agent runs in one process, and one the process hosts was let in with the documents it has there.
@@ -1071,10 +1056,8 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
         return process;
 
     auto is_made_from_what_its_initiator_holds = Web::HTML::url_matches_about_srcdoc(url) || url.scheme() == "data"sv;
-    if (process_has_hosted_local_file_content && is_made_from_what_its_initiator_holds && initiator_origin.has_value() && initiator_origin->is_file_origin()
-        && may_read_local_files_under(*process, root)) {
+    if (process_has_hosted_local_file_content && is_made_from_what_its_initiator_holds && initiator_origin.has_value() && initiator_origin->is_file_origin())
         return process;
-    }
     return nullptr;
 }
 
@@ -1085,14 +1068,12 @@ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host(C
         if (auto origin = origin_of_sandboxed_document(*this, document); origin.has_value()) {
             document.browsing_context().top_level_browsing_context().group()->set_process_hosting_sandboxed_documents_of_origin(*origin, page->client());
             // NB: A sandboxed srcdoc or data: URL iframe of local file content loads files as that content can.
-            if (*origin == serialized_file_origin) {
-                if (auto root = local_file_root_to_host(*this, document); root.has_value())
-                    TRY(page->client().add_local_file_root(root.release_value()));
-            }
+            if (*origin == serialized_file_origin)
+                page->client().set_has_hosted_local_file_content();
         }
     }
     if (document.is_local_file_content())
-        TRY(page->client().add_local_file_root(*document.local_file_root()));
+        page->client().set_has_hosted_local_file_content();
     if (auto extension_id = document.extension_id(); extension_id.has_value())
         page->client().note_hosted_extension(*extension_id);
     if (auto const& extension_id = document.sandboxed_page_of_extension(); extension_id.has_value())
@@ -1168,7 +1149,7 @@ ErrorOr<CanonicalNavigable::PageToPopulateDocument> CanonicalNavigable::obtain_p
     if (document->web_ui_host().has_value() && !document_state->may_display_web_ui)
         return Error::from_string_literal("Only the user may open a page of the browser's WebUI");
     loader.set_document(*document, *this);
-    populate_document(document_state, document, loader.result().inline_content_origin, loader.local_file_root(), loader.sandboxed_page_of_extension());
+    populate_document(document_state, document, loader.result().inline_content_origin, loader.result().pdf_viewer_origin, loader.sandboxed_page_of_extension());
 
     // A document created for inline content stands in for the resource the process that fetched it could not load; that
     // process hosts it.
@@ -1204,12 +1185,12 @@ RefPtr<CanonicalDocument> CanonicalNavigable::document_with_id(Web::HTML::CrossP
 }
 
 // A document state that is not a navigation's is a history job's, which the navigable holds while the job runs.
-void CanonicalNavigable::populate_document(NonnullRefPtr<CanonicalDocumentState> document_state, NonnullRefPtr<CanonicalDocument> document, Optional<URL::Origin> inline_content_origin, Optional<LocalFileRoot> root_of_read_file, Optional<String> extension_of_read_sandboxed_page)
+void CanonicalNavigable::populate_document(NonnullRefPtr<CanonicalDocumentState> document_state, NonnullRefPtr<CanonicalDocument> document, Optional<URL::Origin> inline_content_origin, Optional<URL::Origin> pdf_viewer_origin, Optional<String> extension_of_read_sandboxed_page)
 {
-    document->determine_whether_it_is_local_file_content(blob_url_store(), move(root_of_read_file));
+    document->determine_whether_it_is_local_file_content(blob_url_store());
     document->determine_whether_it_is_a_sandboxed_page_of_extension(move(extension_of_read_sandboxed_page));
     if (document->is_local_file_content())
-        document_state->local_file_root = document->local_file_root();
+        document_state->held_local_file_content = true;
     abandon_populated_document(document_state);
     auto is_for_navigation = any_of(m_navigations, [&](auto const& navigation) {
         return navigation->history_entry && navigation->history_entry->document_state == document_state;
@@ -1219,23 +1200,22 @@ void CanonicalNavigable::populate_document(NonnullRefPtr<CanonicalDocumentState>
             abandon_populated_document(m_document_state_populated_by_history_job.release_nonnull());
         m_document_state_populated_by_history_job = document_state;
     }
-    document_state->populated_document = PopulatedDocument { move(document), move(inline_content_origin) };
+    document_state->populated_document = PopulatedDocument { move(document), move(inline_content_origin), move(pdf_viewer_origin) };
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-to-a-javascript:-url
 // NB: newDocument's URL is the active document's, as the process hosting both reports it. Whatever URL it reports,
 //     newDocument holds no local file content and displays no WebUI unless the active document does, as its contents
-//     come from that process. Its local file content has the active document's root.
+//     come from that process.
 void CanonicalNavigable::populate_document_for_javascript_url(CanonicalNavigation& navigation, NonnullRefPtr<CanonicalSessionHistoryEntry> history_entry, NonnullRefPtr<CanonicalDocument> document)
 {
-    auto const& root = active_document().local_file_root();
-    document->determine_whether_it_is_local_file_content(blob_url_store(), root);
-    if (document->is_local_file_content() && document->local_file_root() != root)
+    document->determine_whether_it_is_local_file_content(blob_url_store());
+    if (document->is_local_file_content() && !active_document().is_local_file_content())
         return;
     if (document->web_ui_host().has_value() && document->web_ui_host() != active_document().web_ui_host())
         return;
     navigation.history_entry = move(history_entry);
-    populate_document(navigation.history_entry->document_state, move(document), {}, root);
+    populate_document(navigation.history_entry->document_state, move(document));
 }
 
 // The process hosting a document populated for the navigable created it with an origin other than its navigation
@@ -1251,10 +1231,14 @@ void CanonicalNavigable::did_create_populated_document_with_an_origin_of_its_own
         return;
 
     auto is_inline_content = populated_document_origin == Web::HTML::PopulatedDocumentOrigin::InlineContent;
-    if (is_inline_content && !populated_document->inline_content_origin.has_value())
+    // AD-HOC: The PDF viewer runs with an opaque origin of its own, which the UI process gave only to a response it may
+    //         show.
+    auto const& given_origin = is_inline_content ? populated_document->inline_content_origin : populated_document->pdf_viewer_origin;
+    // NB: The process reports each document it creates once. A later report for the same document is refused.
+    if (!given_origin.has_value() || populated_document->reported_an_origin_of_its_own)
         return;
-    // AD-HOC: The PDF viewer runs with an origin of its own.
-    auto origin = is_inline_content ? *populated_document->inline_content_origin : URL::Origin { "resource"_string, String {}, {} };
+    populated_document->reported_an_origin_of_its_own = true;
+    auto origin = *given_origin;
 
     auto url = is_inline_content ? URL::about_error() : populated_document->document->creation_url();
 
@@ -1277,6 +1261,7 @@ void CanonicalNavigable::did_create_populated_document_with_an_origin_of_its_own
     };
     auto document = create_and_initialize_a_document(response_document);
     document->set_host(populated_document->document->host());
+    top_level_traversable().replace_populated_document_of_history_jobs(*this, *populated_document->document, document);
     populated_document->document = move(document);
 }
 
@@ -1486,6 +1471,7 @@ Optional<Web::HTML::ReplicatedNavigableState> CanonicalNavigable::replicated_sta
         .active_document_origin = active_document().origin(),
         .active_document_sandboxing_flag_set = active_document().active_sandboxing_flag_set(),
         .active_document_is_fully_active = hosted_state.active_document_is_fully_active,
+        .active_window_has_sticky_activation = active_document().relevant_global_object().has_sticky_activation(),
         .top_level_creation_url = active_document().relevant_global_object().relevant_settings_object().top_level_creation_url().value(),
         .top_level_origin = traversable.active_document().origin(),
         .top_level_is_created_by_web_content = traversable.is_created_by_web_content(),
@@ -1503,6 +1489,19 @@ Optional<Web::HTML::ReplicatedNavigableState> CanonicalNavigable::replicated_sta
         .has_session_history_entry_and_ready_for_navigation = has_session_history_entry_and_ready_for_navigation(),
         .compositor_context_id = hosted_state.compositor_context_id,
     };
+}
+
+void CanonicalNavigable::give_sticky_activation_to_window_of(CanonicalDocument const& document) const
+{
+    auto& window = document.relevant_global_object();
+    if (window.has_sticky_activation())
+        return;
+    window.set_has_sticky_activation(true);
+
+    // Documents in other processes read the sticky activation of the active document's window from the replicated
+    // state.
+    if (&active_document() == &document)
+        send_replicated_state();
 }
 
 void CanonicalNavigable::send_replicated_state() const
@@ -1726,7 +1725,7 @@ void CanonicalNavigable::did_commit_navigation(CanonicalSessionHistoryEntry& ent
         // Whether a process may capture audio depends on the documents it hosts.
         for (auto const& page : { previous_host, document->host() }) {
             if (page && page->is_open())
-                page->client().update_audio_capture_permission();
+                page->client().update_capture_permissions();
         }
     }
 

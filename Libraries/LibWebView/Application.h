@@ -25,6 +25,7 @@
 #include <LibDatabase/Forward.h>
 #include <LibDevTools/DevToolsDelegate.h>
 #include <LibDevTools/Forward.h>
+#include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 #include <LibGfx/Point.h>
 #include <LibGfx/Size.h>
@@ -58,7 +59,6 @@
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
-#include <LibWebView/LocalFileRoot.h>
 #include <LibWebView/MediaSessionCoordinator.h>
 #include <LibWebView/NavigationInitiator.h>
 #include <LibWebView/Options.h>
@@ -221,7 +221,6 @@ public:
 
     static Settings& settings() { return *the().m_settings; }
     static Profile const& profile() { return *the().m_profile; }
-    static LocalFileGrantPolicy const& local_file_grant_policy() { return the().m_local_file_grant_policy; }
     BrowserProcess& browser_process() { return *m_browser_process; }
     bool should_exit_after_profile_coordination() const { return m_should_exit_after_profile_coordination; }
     // Whether the process exits because a browser is running for the profile, but does not take what we were asked to
@@ -280,6 +279,9 @@ public:
     virtual bool platform_scrollbar_track_press_jumps() const { return false; }
     // Tells the compositor of a change to what platform_scrollbar_track_press_jumps() returns.
     void platform_scrollbar_track_press_behavior_changed();
+    // Returns true if the system scrollbar preference uses always-visible scrollbars.
+    virtual bool platform_scrollbars_always_shown() const { return false; }
+    void platform_scrollbar_visibility_changed();
     // Returns true if the platform's settings ask for less motion, which pages see while the motion preference is Auto.
     virtual bool platform_prefers_reduced_motion() const { return false; }
     // Tells every page of a change to what platform_prefers_reduced_motion() returns.
@@ -561,10 +563,17 @@ public:
     // CPU-shared backing stores.
     void notify_compositor_gpu_presentation_unavailable();
 
-    // Runs the callback with the GPU that hardware decoders must output to for the Compositor to display their frames,
-    // if there is one, as soon as the Compositor has reported it.
-    using CompositorGpuDeviceIdentityCallback = Function<void(Optional<Gfx::GpuDeviceIdentity> const&)>;
-    void when_compositor_gpu_device_identity_is_known(CompositorGpuDeviceIdentityCallback);
+    // The GPU that hardware decoders must output to for the Compositor to display their frames, if there is one.
+    struct CompositorGpuDevice {
+        Optional<Gfx::GpuDeviceIdentity> identity;
+        // How other processes reach it, where the system has render nodes.
+        Optional<Gfx::DrmRenderNode> render_node;
+
+        bool operator==(CompositorGpuDevice const&) const = default;
+    };
+    // Runs the callback with that GPU as soon as the Compositor has reported it.
+    using CompositorGpuDeviceCallback = Function<void(CompositorGpuDevice const&)>;
+    void when_compositor_gpu_device_is_known(CompositorGpuDeviceCallback);
 
     // Calls back once the features are decided from this launch's probe rather than from cached facts.
     void when_platform_features_are_current(Function<void()>);
@@ -637,7 +646,7 @@ private:
 #if defined(AK_OS_WINDOWS)
     bool is_window_of_compositor_process(u64 window_handle);
 #endif
-    void compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity>);
+    void compositor_reported_gpu_device(CompositorGpuDevice);
     void handle_compositor_process_death();
     void recover_compositor_process();
     void relaunch_compositor_process(bool counts_as_crash);
@@ -789,7 +798,6 @@ private:
     static Application* s_the;
 
     Optional<Profile> m_profile;
-    LocalFileGrantPolicy m_local_file_grant_policy;
     OwnPtr<Settings> m_settings;
     OwnPtr<BrowserProcess> m_browser_process;
     bool m_should_exit_after_profile_coordination { false };
@@ -879,9 +887,9 @@ private:
     // IDs are never reused, so one from before a Compositor restart names no layer of the new process.
     u64 m_next_remote_layer_id { 1 };
     bool m_reported_compositor_gpu_presentation_unavailable { false };
-    // The last identity a Compositor reported, which outlives that Compositor until its replacement reports.
-    Optional<Optional<Gfx::GpuDeviceIdentity>> m_compositor_gpu_device_identity;
-    Vector<CompositorGpuDeviceIdentityCallback> m_callbacks_awaiting_compositor_gpu_device_identity;
+    // The last GPU a Compositor reported, which outlives that Compositor until its replacement reports.
+    Optional<CompositorGpuDevice> m_compositor_gpu_device;
+    Vector<CompositorGpuDeviceCallback> m_callbacks_awaiting_compositor_gpu_device;
     size_t m_compositor_restart_count { 0 };
     // Set when the Browser ends a Compositor to relaunch it with other features, which does not count as a crash.
     bool m_compositor_relaunch_is_planned { false };

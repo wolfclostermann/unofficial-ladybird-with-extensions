@@ -22,7 +22,6 @@
 #include <LibWebCommon/Extensions/WebAccessibleResources.h>
 #include <LibWebView/ExtensionPackage.h>
 #include <LibWebView/Extensions.h>
-#include <LibWebView/LocalFileRoot.h>
 #include <LibWebView/Utilities.h>
 
 namespace WebView {
@@ -104,30 +103,27 @@ static ErrorOr<String> extension_id_for(JsonObject const& manifest, StringView d
 // disk, relative to the directory.
 static ErrorOr<IPC::File> open_resource_in(LoadedExtension const& extension, Web::Extensions::ResourcePath const& path, Function<bool(Web::Extensions::ResourcePath const&)> const& may_open)
 {
-    // The root keeps the path, once its symbolic links are resolved, in the extension's directory, and the file is
-    // opened without following any.
-    LocalFileRoot root { .path = extension.directory, .scope = LocalFileRoot::Scope::Directory };
-    auto opened = TRY(open_local_file_for_renderer(LexicalPath::join(extension.directory, path.string()).string(), { &root, 1 }));
-
+    // The path must stay in the extension's directory once its symbolic links are resolved.
     // NB: On a file system that ignores case, the path may spell the file's name otherwise than the disk does. The
     //     canonical path has the names as the disk spells them on macOS, whose realpath() asks the file system for them.
     //     A descriptor's own path, from F_GETPATH, would do too, but for a file with several names it is any of them.
     // FIXME: Ask for the names the disk keeps on Linux and Windows too, where a file system may ignore case as well.
-    auto const& on_disk = opened.canonical_path;
+    auto on_disk = TRY(FileSystem::real_path(LexicalPath::join(extension.directory, path.string()).string()));
     if (!on_disk.starts_with(extension.directory) || on_disk.length() <= extension.directory.length() + 1 || on_disk[extension.directory.length()] != '/')
         return Error::from_errno(EACCES);
     auto path_on_disk = Web::Extensions::ResourcePath::from_manifest_string(on_disk.substring_view(extension.directory.length() + 1));
     if (!path_on_disk.has_value() || !may_open(*path_on_disk))
         return Error::from_errno(EACCES);
+    auto file = TRY(open_local_file_for_renderer(on_disk));
 
     // A file the browser unpacked has only the one name. Another name would be a hard link from somewhere else, which
     // the directory's own rules would then expose.
     if (is_package_location(extension.location)) {
-        auto stat = TRY(Core::System::fstat(opened.file.fd()));
+        auto stat = TRY(Core::System::fstat(file.fd()));
         if (S_ISREG(stat.st_mode) && stat.st_nlink > 1)
             return Error::from_errno(EACCES);
     }
-    return move(opened.file);
+    return file;
 }
 
 ErrorOr<ByteBuffer> read_extension_resource(LoadedExtension const& extension, Web::Extensions::ResourcePath const& path)

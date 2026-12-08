@@ -7,39 +7,17 @@
 #pragma once
 
 #include <AK/Utf16FlyString.h>
-#include <AK/Utf16String.h>
+#include <LibGC/Ptr.h>
 #include <LibJS/Forward.h>
-#include <LibWeb/Bindings/PopStateEvent.h>
+#include <LibJS/Runtime/Value.h>
 #include <LibWeb/Bindings/WorldSafeValue.h>
-#include <LibWeb/DOM/Event.h>
-#include <LibWebCommon/HighResolutionTime/DOMHighResTimeStamp.h>
+#include <LibWeb/Forward.h>
 
 namespace Web::HTML {
 
-using PopStateEventInit = Bindings::PopStateEventInit;
-
-class PopStateEvent final : public DOM::Event {
-    WEB_WRAPPABLE(PopStateEvent, DOM::Event);
-    GC_DECLARE_ALLOCATOR(PopStateEvent);
-
-public:
-    [[nodiscard]] static GC::Ref<PopStateEvent> create(FlyString const& event_name, PopStateEventInit const&, HighResolutionTime::DOMHighResTimeStamp);
-    [[nodiscard]] static GC::Ref<PopStateEvent> create(Utf16String const& event_name, PopStateEventInit const&, HighResolutionTime::DOMHighResTimeStamp);
-    [[nodiscard]] static GC::Ref<PopStateEvent> create(Utf16FlyString const& event_name, PopStateEventInit const&);
-    [[nodiscard]] static GC::Ref<PopStateEvent> create(FlyString const& event_name, Bindings::WorldSafeValue state, HighResolutionTime::DOMHighResTimeStamp);
-
-    JS::Value state(JS::Realm& realm) const { return m_state.get(realm); }
-    bool has_ua_visual_transition() const { return m_has_ua_visual_transition; }
-
-private:
-    PopStateEvent(FlyString const& event_name, PopStateEventInit const& event_init, HighResolutionTime::DOMHighResTimeStamp);
-    PopStateEvent(Utf16FlyString const& event_name, PopStateEventInit const& event_init, HighResolutionTime::DOMHighResTimeStamp);
-    PopStateEvent(FlyString const& event_name, Bindings::WorldSafeValue state, HighResolutionTime::DOMHighResTimeStamp);
-
-    virtual void visit_edges(GC::Cell::Visitor& visitor) override;
-
-    Bindings::WorldSafeValue m_state;
-    bool m_has_ua_visual_transition { false };
-};
+// The Event of a new trusted PopStateEvent in the realm, for the implementation to fire.
+// NB: The state is the history object's as it is, which keeps it per world, so that the event's state stays the value
+//     that the script that stored it handed over.
+GC::Ref<DOM::Event> create_pop_state_event(JS::Realm&, Utf16FlyString const& type, Bindings::WorldSafeValue const& state);
 
 }

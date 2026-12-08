@@ -25,14 +25,14 @@ use super::effect_geometry::{
 use super::layers::{BandIndex, BarrierCutsOfCell, CutsOfCell, LayerContent, LayerIndex, LayerStack};
 use super::nested_records::for_each_command_including_nested;
 use super::placement::{
-    ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, FiltersAndClipsOfList, RasterSpaceGeometry, RunGroupIndex, RunGroups,
+    ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, FiltersAndClipsOfList, RasterSpaceGeometry, RunGroups,
     enclosing_int_rect_within_extent_limit, is_finite_rect,
 };
 use super::reach::Reach;
 use super::replay::{ScrollbarShownByFrame, caret_is_visible_at_time, scrollbar_shown_by_frame};
 use super::storage::{ChunkIndexInList, DisplayListStorage, ListChunk, ListPosition, ListSpan, RunIndexInChunk};
 use super::summary::{LiveContent, live_content_of};
-use super::tiles::{CellRange, TileCoord, entries_within, for_each_entry_within};
+use super::tiles::{CellRange, TileCoord, entries_within, for_each_entry_within, with_tile_border};
 use super::window_server_placement::RoundedRect;
 use crate::display_list::commands::{CanvasId, CompositorContextId, ImageFrameResourceId, VideoSinkHandle};
 use crate::visual_context::{
@@ -675,11 +675,11 @@ struct ChunkHeldByBand {
     reach_of_held_records: Reach<IntRect>,
 }
 
-struct RunReplayedWholeWhereverRunGroupShows {
+struct RunReplayedWholeWhereverSortingContextShows {
     reach: Reach<IntRect>,
 }
 
-type RunsReplayedWhole = HashMap<(ChunkIndexInList, RunIndexInChunk), RunReplayedWholeWhereverRunGroupShows>;
+type RunsReplayedWhole = HashMap<(ChunkIndexInList, RunIndexInChunk), RunReplayedWholeWhereverSortingContextShows>;
 
 struct BandBoundToListAndGeometry {
     /// In the order of their chunks, as the spans of a band are in paint order.
@@ -843,6 +843,7 @@ struct ValuesOfFrameThatTilesOfBandRead {
     tree_copy_number: u64,
     raster_settings_hash_of_layers_of_band: ContentHash,
     frame_edge_backdrop_blurs_mirror_at: Option<IntRect>,
+    rect_rasters_of_space_stay_within: Option<IntRect>,
 }
 
 /// What keying the shown tiles of a band did.
@@ -949,7 +950,7 @@ fn coords_to_key(
     shown_rect: IntRect,
 ) -> Vec<TileCoord> {
     let shown_cells = CellRange::touched_by(shown_rect);
-    if cells_looked_at.contains_range(shown_cells) {
+    if cells_looked_at.holds_every_cell_of(shown_cells) {
         return Vec::new();
     }
     // The band of the base layer is in a space that an offset maps to the frame, so it shows about the cells of the
@@ -1879,7 +1880,8 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         BackdropReadsOfBand::new(backdrop_reads_in_paint_order)
     }
 
-    /// The held runs that replay whole wherever any run of their run group shows.
+    /// The held runs of the 3D sorting contexts that sort their planes by depth, which replay whole wherever any run of
+    /// their context shows.
     fn runs_replayed_whole(
         &self,
         held_chunks: &[ChunkHeldByBand],
@@ -1887,45 +1889,42 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     ) -> RunsReplayedWhole {
         let list = self.list;
         let display_list = list.display_list;
-        // A mask or a depth sort reads every run of its run group, so those runs replay whole wherever any of them
-        // shows.
+        // A depth sort splits and orders the planes of its context by every one of them, so the runs of the context
+        // replay whole wherever any of them shows.
         let run_groups = list.run_groups();
-        let mut reach_and_first_position_of_run_groups_replayed_whole: BTreeMap<
-            RunGroupIndex,
-            (Reach<IntRect>, ListPosition),
-        > = BTreeMap::new();
-        let mut held_runs_replayed_whole: Vec<(ChunkIndexInList, RunIndexInChunk, RunGroupIndex)> = Vec::new();
+        let mut reach_and_first_position_by_root_of_sorting_context: BTreeMap<u32, (Reach<IntRect>, ListPosition)> =
+            BTreeMap::new();
+        let mut held_runs_replayed_whole: Vec<(ChunkIndexInList, RunIndexInChunk, SpatialNodeIndex)> = Vec::new();
         for held_chunk in held_chunks {
             let runs = display_list.chunk(held_chunk.chunk_index).runs();
             for &run_index in &held_chunk.held_run_indices {
-                let position = ListPosition::new(held_chunk.chunk_index, runs[run_index.0 as usize].offset);
-                let run_group_index = run_groups
-                    .group_of_run(display_list.first_run_of_chunk(held_chunk.chunk_index) + run_index.0 as usize);
-                if !run_groups.group_is_under_mask(run_group_index)
-                    && !run_groups.group_is_sorted_by_depth(run_group_index)
-                {
+                let run = &runs[run_index.0 as usize];
+                let Some(root_of_sorting_context) =
+                    run_groups.root_of_context_sorting_planes_by_depth(run.context.spatial)
+                else {
                     continue;
-                }
+                };
+                let position = ListPosition::new(held_chunk.chunk_index, run.offset);
                 let ranges_of_run = &held_chunk.placement.ranges_of_each_run[run_index.0 as usize];
                 let whole_run_reach =
                     held_chunk.placement.record_ranges[ranges_of_run.whole_run_range_index.0 as usize].reach;
-                reach_and_first_position_of_run_groups_replayed_whole
-                    .entry(run_group_index)
+                reach_and_first_position_by_root_of_sorting_context
+                    .entry(root_of_sorting_context.0)
                     .and_modify(|(united_reach, first_position)| {
                         *united_reach = united_reach.united(whole_run_reach);
                         *first_position = (*first_position).min(position);
                     })
                     .or_insert((whole_run_reach, position));
-                held_runs_replayed_whole.push((held_chunk.chunk_index, run_index, run_group_index));
+                held_runs_replayed_whole.push((held_chunk.chunk_index, run_index, root_of_sorting_context));
             }
         }
         held_runs_replayed_whole
             .into_iter()
-            .map(|(chunk_index, run_index, run_group_index)| {
-                let (run_group_reach, first_position) =
-                    reach_and_first_position_of_run_groups_replayed_whole[&run_group_index];
-                let run_replayed_whole = RunReplayedWholeWhereverRunGroupShows {
-                    reach: backdrop_reads.reach_extended_through_reads(run_group_reach, first_position),
+            .map(|(chunk_index, run_index, root_of_sorting_context)| {
+                let (sorting_context_reach, first_position) =
+                    reach_and_first_position_by_root_of_sorting_context[&root_of_sorting_context.0];
+                let run_replayed_whole = RunReplayedWholeWhereverSortingContextShows {
+                    reach: backdrop_reads.reach_extended_through_reads(sorting_context_reach, first_position),
                 };
                 ((chunk_index, run_index), run_replayed_whole)
             })
@@ -1946,9 +1945,10 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     /// Keys the tiles of the layers of `band_index` within `shown_rect` that are not keyed yet: each replay item of the
     /// band that reaches a tile goes into the layer of the band its paint position falls in there, and the base layer,
     /// if it is one of the band's, holds every tile. Every tile keyed before is keyed again where the frame state that
-    /// records of the band read, the tree, the raster settings of a layer of the band, or the edge of `frame` that its
-    /// backdrop blurs mirror at changed, and those outside `kept_rect` are forgotten. `frame` is where the frame is in
-    /// the band's space, where that is not the frame's own. The band is bound to the list and the geometry of the frame.
+    /// records of the band read, the tree, the raster settings of a layer of the band, the edge of `frame` that its
+    /// backdrop blurs mirror at, or the rect that rasters of the band's space stay within changed, and those outside
+    /// `kept_rect` are forgotten. `frame` is where the frame is in the band's space, where that is not the frame's own.
+    /// The band is bound to the list and the geometry of the frame.
     ///
     /// Only the cells where the band can hold something are keyed, at most `MAXIMUM_CELLS_ONE_BAND_KEYS_IN_A_FRAME` of
     /// them, so the work and the tiles of a frame have a bound whatever rect of the space the frame shows.
@@ -1987,6 +1987,8 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         {
             raster_settings_hasher.write_content_hash(raster_settings_hash_by_layer[layer_index.0]);
         }
+        let rect_rasters_of_space_stay_within =
+            stack.rect_rasters_of_space_stay_within(stack.nodes[band.placement_node_index.0].raster_space_index);
         let values_of_frame = ValuesOfFrameThatTilesOfBandRead {
             frame_state_hash: bound_band
                 .replays_records_reading_frame_state_hashed_for_the_list
@@ -1994,6 +1996,7 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             tree_copy_number: list.tree.copy.number(),
             raster_settings_hash_of_layers_of_band: raster_settings_hasher.finish(),
             frame_edge_backdrop_blurs_mirror_at: bound_band.backdrop_reads.frame_edge_blurs_mirror_at(frame),
+            rect_rasters_of_space_stay_within,
         };
         if band_tile_keys
             .values_of_frame_tiles_were_keyed_with
@@ -2001,8 +2004,14 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             != Some(values_of_frame)
         {
             for (coord, tiles) in &mut band_tile_keys.cells {
-                counts.tiles_keyed +=
-                    self.key_tiles_of_cell(bound_band, *coord, tiles, raster_settings_hash_by_layer, frame);
+                counts.tiles_keyed += self.key_tiles_of_cell(
+                    bound_band,
+                    *coord,
+                    tiles,
+                    raster_settings_hash_by_layer,
+                    frame,
+                    rect_rasters_of_space_stay_within,
+                );
             }
         }
 
@@ -2010,8 +2019,14 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             return counts;
         }
         for (coord, mut tiles) in self.bin_new_cells(bound_band, stack, band_index, &new_coords) {
-            counts.tiles_keyed +=
-                self.key_tiles_of_cell(bound_band, coord, &mut tiles, raster_settings_hash_by_layer, frame);
+            counts.tiles_keyed += self.key_tiles_of_cell(
+                bound_band,
+                coord,
+                &mut tiles,
+                raster_settings_hash_by_layer,
+                frame,
+                rect_rasters_of_space_stay_within,
+            );
             let band_holds_something_in_cell = !tiles.is_empty();
             if band_holds_something_in_cell {
                 counts.cells_binned += 1;
@@ -2022,8 +2037,8 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     }
 
     /// The tiles of the band at each of `new_coords`, not hashed yet: each replay item of the band that reaches a cell
-    /// goes into the layer of the band its paint position falls in there, and the base layer, if it is the band's layer
-    /// below all cuts, holds every cell.
+    /// or the border its tiles hold around it goes into the layer of the band its paint position falls in there, and
+    /// the base layer, if it is the band's layer below all cuts, holds every cell.
     fn bin_new_cells(
         &self,
         bound_band: &BandBoundToListAndGeometry,
@@ -2033,9 +2048,11 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     ) -> Vec<(TileCoord, Vec<KeyedTile>)> {
         let band = &stack.bands[band_index.0];
         let base_layer = (stack.base_layer == band.layer_below_all_cuts).then_some(stack.base_layer);
-        let new_cells_area = new_coords
-            .iter()
-            .fold(IntRect::default(), |cells, coord| cells.united(coord.cell_rect()));
+        let new_cells_area_with_tile_borders = with_tile_border(
+            new_coords
+                .iter()
+                .fold(IntRect::default(), |cells, coord| cells.united(coord.cell_rect())),
+        );
         // Per layer that items go into in the cell, the items.
         type ItemsOfLayerInCell = (LayerIndex, Vec<(ListPosition, TileReplayItem, Reach<IntRect>)>);
         struct BinOfCell<'a> {
@@ -2059,12 +2076,13 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             })
             .collect();
         let mut add_to_bins = |paint_position: ListPosition, item: TileReplayItem, reach: Reach<IntRect>| {
-            let reach_in_new_cells = reach.part_of(new_cells_area);
+            let reach_in_new_cells = reach.part_of(new_cells_area_with_tile_borders);
             if reach_in_new_cells.is_empty() {
                 return;
             }
+            let cells_whose_tile_borders_the_item_reaches = CellRange::touched_by(with_tile_border(reach_in_new_cells));
             // The new cells can lie far apart, with many more cells between them than they are.
-            for_each_entry_within(&mut bins, CellRange::touched_by(reach_in_new_cells), |_, bin| {
+            for_each_entry_within(&mut bins, cells_whose_tile_borders_the_item_reaches, |_, bin| {
                 let (layer_index, count_of_cuts_below) = bin.cuts.layer_of_record(paint_position);
                 // A frame composites only the base layer and the layers the stack says can hold content. A stretch and
                 // a placed record range both take their reach from `RasterSpaceGeometry::reach_of_content`, the
@@ -2096,7 +2114,11 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             }
             None => {
                 for held_chunk in &bound_band.held_chunks {
-                    if held_chunk.reach_of_held_records.part_of(new_cells_area).is_empty() {
+                    if held_chunk
+                        .reach_of_held_records
+                        .part_of(new_cells_area_with_tile_borders)
+                        .is_empty()
+                    {
                         continue;
                     }
                     bound_band.for_each_held_item(held_chunk, &mut add_to_bins);
@@ -2150,7 +2172,7 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     }
 
     /// Hashes the tiles of the cell at `coord`, which are keyed together with one raster margin, and returns how many it
-    /// hashed.
+    /// hashed. A raster of tiles that reads past their cell reads only what lies within `rect_rasters_stay_within`.
     fn key_tiles_of_cell(
         &self,
         bound_band: &BandBoundToListAndGeometry,
@@ -2158,13 +2180,25 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         tiles: &mut [KeyedTile],
         raster_settings_hash_by_layer: &[ContentHash],
         frame: Option<IntRect>,
+        rect_rasters_stay_within: Option<IntRect>,
     ) -> usize {
         let frame_edge_backdrop_blurs_mirror_at = bound_band
             .backdrop_reads
             .frame_edge_blurs_of_cell_mirror_at(coord.cell_rect(), frame);
-        let mut near_area = tiles
-            .first()
-            .and_then(|tile| ContentHashesNearArea::of_cell(coord, tile.raster_margin_in_device_pixels));
+        let raster_margin_of_cell = tiles.first().map(|tile| tile.raster_margin_in_device_pixels);
+        let part_of_rect_rasters_stay_within_that_tiles_of_cell_read =
+            rect_rasters_stay_within.and_then(|within| match raster_margin_of_cell? {
+                Some(0) => None,
+                Some(margin) => {
+                    Some(within.intersected(
+                        with_tile_border(coord.cell_rect()).inflated_edges(margin, margin, margin, margin),
+                    ))
+                }
+                None => Some(within),
+            });
+        let mut near_area = raster_margin_of_cell.and_then(|raster_margin_in_device_pixels| {
+            ContentHashesNearArea::of_cell(coord, raster_margin_in_device_pixels)
+        });
         for tile in tiles.iter_mut() {
             let mut hasher = ContentHasher::new();
             hasher.write_content_hash(raster_settings_hash_by_layer[tile.layer_index.0]);
@@ -2173,6 +2207,10 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             hasher.write_bool(self.list.replays_every_record_into_every_tile);
             match frame_edge_backdrop_blurs_mirror_at {
                 Some(frame) => hasher.write_int_rect(frame),
+                None => hasher.write_u32(0),
+            }
+            match part_of_rect_rasters_stay_within_that_tiles_of_cell_read {
+                Some(part) => hasher.write_int_rect(part),
                 None => hasher.write_u32(0),
             }
             for &item in &tile.replay_items_in_paint_order {
@@ -2195,19 +2233,19 @@ mod tests {
     use super::*;
     use crate::display_list::builder::DisplayListBuilder;
     use crate::display_list::commands::{
-        ClipMode, DeclareMaskContent, FillRect, FillRoundedRectRing, VISUAL_VIEWPORT_NODE_INDEX,
+        DeclareMaskContent, FillRect, FillRoundedRectRing, VISUAL_VIEWPORT_NODE_INDEX,
     };
     use crate::display_list::layers::planning::{LayerStackInputs, plan_layer_stack};
     use crate::display_list::layers::{LayerIdentity, LayerStack, LayeringObstacles, SpaceToFrame, WhyListIsOneLayer};
     use crate::display_list::placement::{RasterSpaceIndex, RasterSpaces, WhatEverySpaceOfTreeShares};
     use crate::display_list::test_fixtures::{
-        GREEN, ListOfOneChunk, NO_FRAME_STATE, VIEWPORT, animation_of, canvas, caret, chunk_of, effects, fill,
-        frosted_glass, opacity_animation_of, raster_settings_hash_by_layer, transform, transform_animation_of,
-        tree_with_document_scroll, tree_with_root_isolation_effect,
+        GREEN, ListOfOneChunk, NO_FRAME_STATE, VIEWPORT, animation_of, canvas, caret, chunk_of, effects,
+        element_with_filter, fill, frosted_glass, opacity_animation_of, raster_settings_hash_by_layer, transform,
+        transform_animation_of, tree_with_document_scroll, tree_with_root_isolation_effect,
     };
-    use crate::display_list::tiles::TILE_SIZE_IN_DEVICE_PIXELS;
+    use crate::display_list::tiles::TILE_WIDTH_IN_DEVICE_PIXELS;
     use crate::host::FfiVisualAnimationTargetKind;
-    use crate::visual_context::{EffectsData, SpatialData, TransformData, TransformDataRole};
+    use crate::visual_context::{EffectsData, SpatialData, TransformData};
     use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator};
 
     const RED: Color = Color::from_rgb(255, 0, 0);
@@ -2218,17 +2256,8 @@ mod tests {
     // it, and the mask itself is keyed with the content.
     #[test]
     fn a_mask_the_compositor_composites_is_keyed_with_the_content_it_declares_which_no_tile_inside_it_replays() {
-        use crate::visual_context::{MaskData, MaskLayerOrigin};
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
-        let masked = tree.append_effect_node_under(
-            root,
-            EffectNodeData::Mask(MaskData {
-                rect: IntRect::new(0, 0, 100, 400),
-                kind: libgfx_rust::MaskKind::Alpha,
-                origin: MaskLayerOrigin::CssMaskLayers,
-                masks_backdrop: false,
-            }),
-        );
+        let masked = alpha_mask(&mut tree, root, IntRect::new(0, 0, 100, 400));
         let faded = tree.append_effect_node_under(masked, effects(1.0, CompositingAndBlendingOperator::Normal));
         tree.set_visual_animations(vec![opacity_animation_of(faded.effect, 0.0, 1.0)]);
 
@@ -2263,24 +2292,16 @@ mod tests {
                     .iter()
                     .any(|composited| composited.effect == masked.effect)
             );
-            let band = stack
-                .bands
-                .iter()
-                .position(|band| {
-                    band.record_spans
-                        .iter()
-                        .any(|span| span.contains(box_after_cut_position))
-                })
-                .unwrap();
+            let band = band_holding(&stack, box_after_cut_position);
             let list_keying = TileKeyingOfList::new(&display_list, &tree, &stack, NO_FRAME_STATE);
             let geometry = geometry_of_space(&tree, &stack, RasterSpaceIndex::VIEWPORT);
             let raster_space = TileKeyingOfRasterSpace::new(&list_keying, &geometry);
-            let mut band_tile_keys = raster_space.bind_band(&stack, BandIndex(band));
-            key_band(&raster_space, &mut band_tile_keys, &stack, BandIndex(band), VIEWPORT);
+            let mut band_tile_keys = raster_space.bind_band(&stack, band);
+            key_band(&raster_space, &mut band_tile_keys, &stack, band, VIEWPORT);
             let spans = band_tile_keys.record_spans_of_tiles(
                 band_tile_keys
                     .tiles_within(TileCoord::new(0, 0).cell_rect())
-                    .filter(|tile| tile.layer_index != stack.bands[band].layer_below_all_cuts),
+                    .filter(|tile| tile.layer_index != stack.bands[band.0].layer_below_all_cuts),
             );
             assert!(spans.iter().any(|span| span.contains(box_after_cut_position)));
             assert!(!spans.iter().any(|span| span.contains(declaration_position)));
@@ -2305,6 +2326,37 @@ mod tests {
             viewport_rect: VIEWPORT,
         })
         .stack
+    }
+
+    fn one_layer_replaying_whole_list_within(viewport: IntRect, display_list: &DisplayListStorage) -> LayerStack {
+        LayerStack::one_layer_replaying_whole_list(
+            viewport,
+            display_list.whole_span(),
+            None,
+            LayeringObstacles::default(),
+        )
+    }
+
+    fn band_holding(stack: &LayerStack, position: ListPosition) -> BandIndex {
+        BandIndex(
+            stack
+                .bands
+                .iter()
+                .position(|band| band.record_spans.iter().any(|span| span.contains(position)))
+                .expect("a band holds the record"),
+        )
+    }
+
+    fn alpha_mask(tree: &mut VisualContextTree, parent: ContextRef, rect: IntRect) -> ContextRef {
+        tree.append_effect_node_under(
+            parent,
+            EffectNodeData::Mask(crate::visual_context::MaskData {
+                rect,
+                kind: libgfx_rust::MaskKind::Alpha,
+                origin: crate::visual_context::MaskLayerOrigin::CssMaskLayers,
+                masks_backdrop: false,
+            }),
+        )
     }
 
     fn geometry_of_space(
@@ -2380,14 +2432,8 @@ mod tests {
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
         let moving_node = tree.append_spatial(
             SpatialData::Transform(TransformData {
-                matrix: FloatMatrix4x4::identity(),
                 origin: FloatPoint::default(),
-                sorting_context_root_index: None,
-                flattens_inherited_transform: false,
-                role: TransformDataRole::CssTransform,
-                synthetic_plane: false,
-                establishes_sorting_context: false,
-                bounds: FloatRect::new(0.0, 0.0, 50.0, 50.0),
+                ..transform(FloatRect::new(0.0, 0.0, 50.0, 50.0))
             }),
             VISUAL_VIEWPORT_NODE_INDEX,
         );
@@ -2545,13 +2591,7 @@ mod tests {
         let display_list = DisplayListStorage::of_builder(&list.builder);
         let stack = stack_of(&display_list, tree);
         let position = display_list.span_of_run(run_index).begin;
-        let band_index = BandIndex(
-            stack
-                .bands
-                .iter()
-                .position(|band| band.record_spans.iter().any(|span| span.contains(position)))
-                .expect("a band holds the record"),
-        );
+        let band_index = band_holding(&stack, position);
         let raster_space_index = stack.nodes[stack.bands[band_index.0].placement_node_index.0].raster_space_index;
         let geometry = geometry_of_space(tree, &stack, raster_space_index);
         let mut band_tile_keys_bound_in_first_frame = None;
@@ -2577,22 +2617,17 @@ mod tests {
     #[test]
     fn a_caret_with_a_layer_keys_no_tile_anew_as_it_blinks() {
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
-        let moved_by_filter = tree.append_effect_node_under(
+        let moved_by_filter = element_with_filter(
+            &mut tree,
             root,
-            EffectNodeData::Effects(EffectsData {
-                isolation: false,
-                opacity: 1.0,
-                blend_mode: CompositingAndBlendingOperator::Normal,
-                filter: Some(Arc::new(
-                    libgfx_rust::filter::Filter::Offset {
-                        dx: 40.0,
-                        dy: 0.0,
-                        input: None,
-                    }
-                    .serialize(),
-                )),
-                backdrop_filter: None,
-            }),
+            Some(Arc::new(
+                libgfx_rust::filter::Filter::Offset {
+                    dx: 40.0,
+                    dy: 0.0,
+                    input: None,
+                }
+                .serialize(),
+            )),
         );
         let list = ListOfOneChunk::default()
             .with(fill(VIEWPORT, GREEN), root)
@@ -2608,13 +2643,7 @@ mod tests {
         };
         assert!(has_layer_of(LiveContent::Caret) && !has_layer_of(LiveContent::Canvas(CanvasId(1))));
         let canvas_position = display_list.span_of_run(1).begin;
-        let band_index = BandIndex(
-            stack
-                .bands
-                .iter()
-                .position(|band| band.record_spans.iter().any(|span| span.contains(canvas_position)))
-                .expect("a band holds the canvas"),
-        );
+        let band_index = band_holding(&stack, canvas_position);
         let raster_space_index = stack.nodes[stack.bands[band_index.0].placement_node_index.0].raster_space_index;
         let geometry = geometry_of_space(&tree, &stack, raster_space_index);
         let live_content = CanvasesAtGeneration(0);
@@ -2659,22 +2688,17 @@ mod tests {
         assert_eq!([frames[1].0, frames[2].0], [0, 0]);
 
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
-        let moved_by_filter = tree.append_effect_node_under(
+        let moved_by_filter = element_with_filter(
+            &mut tree,
             root,
-            EffectNodeData::Effects(EffectsData {
-                isolation: false,
-                opacity: 1.0,
-                blend_mode: CompositingAndBlendingOperator::Normal,
-                filter: Some(Arc::new(
-                    libgfx_rust::filter::Filter::Offset {
-                        dx: 40.0,
-                        dy: 0.0,
-                        input: None,
-                    }
-                    .serialize(),
-                )),
-                backdrop_filter: None,
-            }),
+            Some(Arc::new(
+                libgfx_rust::filter::Filter::Offset {
+                    dx: 40.0,
+                    dy: 0.0,
+                    input: None,
+                }
+                .serialize(),
+            )),
         );
         let list_with_canvas_in_filter = ListOfOneChunk::default()
             .with(fill(VIEWPORT, GREEN), root)
@@ -2713,7 +2737,56 @@ mod tests {
     }
 
     fn cell_of(rect: IntRect) -> TileCoord {
-        TileCoord::new(rect.x / TILE_SIZE_IN_DEVICE_PIXELS, rect.y / TILE_SIZE_IN_DEVICE_PIXELS)
+        TileCoord::of_pixel(rect.x, rect.y)
+    }
+
+    // A raster of several tiles of the viewport's space stays within the viewport, so a tile whose backdrop blur reads
+    // past its cell shows the edge of the viewport where the blur reads past it.
+    #[test]
+    fn a_tile_whose_backdrop_blur_reads_past_its_cell_is_keyed_with_the_part_of_the_viewport_its_raster_reads() {
+        let (mut tree, root) = tree_with_root_isolation_effect(1.0);
+        let region_of_glass = IntRect::new(100, 450, 200, 100);
+        let glass = frosted_glass(&mut tree, root, region_of_glass);
+        let page = IntRect::new(0, 0, 1100, 700);
+        let display_list = DisplayListStorage::of_chunks(vec![
+            chunk_of(fill(page, GREEN), root),
+            chunk_of(fill(region_of_glass, BLUE), glass),
+        ])
+        .unwrap();
+        let cell_above_bottom_edge_of_glass = cell_of(region_of_glass);
+        let cell_below_bottom_edge_of_glass = TileCoord::of_pixel(region_of_glass.x, region_of_glass.bottom());
+        assert_ne!(cell_above_bottom_edge_of_glass, cell_below_bottom_edge_of_glass);
+        let tiles_of_page_within_viewport = |viewport: IntRect| {
+            let stack = one_layer_replaying_whole_list_within(viewport, &display_list);
+            assert_eq!(
+                stack.rect_rasters_of_space_stay_within(RasterSpaceIndex::VIEWPORT),
+                Some(viewport)
+            );
+            let (band_tile_keys, _) = band_tile_keys_after_frames_showing(
+                (&display_list, &tree, &stack),
+                RasterSpaceIndex::VIEWPORT,
+                BandIndex(0),
+                &[page],
+            );
+            for cell_of_glass in [cell_above_bottom_edge_of_glass, cell_below_bottom_edge_of_glass] {
+                assert!(
+                    band_tile_keys
+                        .tile(cell_of_glass, stack.base_layer)
+                        .and_then(|tile| tile.raster_margin_in_device_pixels)
+                        .is_some_and(|margin| margin > 0)
+                );
+            }
+            tiles_within(&band_tile_keys, page)
+        };
+        // Only the bottom edge of the viewport moves, past the cells right of the glass too, whose tiles read nothing
+        // past their cells.
+        let tiles_within_shorter_viewport = tiles_of_page_within_viewport(IntRect::new(0, 0, 1100, 600));
+        let tiles_within_taller_viewport = tiles_of_page_within_viewport(page);
+        assert_eq!(tiles_within_shorter_viewport.len(), 4);
+        assert_eq!(
+            cells_whose_hashes_differ(&tiles_within_shorter_viewport, &tiles_within_taller_viewport),
+            [cell_below_bottom_edge_of_glass]
+        );
     }
 
     // Each sample keys every tile of the band again, and only the tile that draws a value the sample changed gets a new
@@ -2846,17 +2919,7 @@ mod tests {
                 .all(|composited| composited.effect != effect_without_layer)
         );
         let position_of_box_without_layer = ListPosition::new(ChunkIndexInList(faded.len() as u32), 0);
-        let band_of_box_without_layer = BandIndex(
-            stack
-                .bands
-                .iter()
-                .position(|band| {
-                    band.record_spans
-                        .iter()
-                        .any(|span| span.contains(position_of_box_without_layer))
-                })
-                .expect("a band holds the box"),
-        );
+        let band_of_box_without_layer = band_holding(&stack, position_of_box_without_layer);
         ListWithBoxWhoseAnimatedOpacityHasNoLayer {
             display_list,
             stack,
@@ -2881,15 +2944,10 @@ mod tests {
     #[test]
     fn a_kept_tile_reads_the_sampled_opacity_of_an_effect_without_a_layer_inside_a_blur_again() {
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
-        let blurred = tree.append_effect_node_under(
+        let blurred = element_with_filter(
+            &mut tree,
             root,
-            EffectNodeData::Effects(EffectsData {
-                isolation: false,
-                opacity: 1.0,
-                blend_mode: CompositingAndBlendingOperator::Normal,
-                filter: Some(Arc::new(libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize())),
-                backdrop_filter: None,
-            }),
+            Some(Arc::new(libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize())),
         );
         let list = list_with_a_box_whose_animated_opacity_has_no_layer(&mut tree, root, blurred);
         let list_keying = TileKeyingOfList::new(&list.display_list, &tree, &list.stack, NO_FRAME_STATE);
@@ -3016,8 +3074,9 @@ mod tests {
             .tile(TileCoord::new(0, 0), stack.base_layer)
             .expect("the base layer holds a tile at every shown cell");
         let white = Color::from_rgb(255, 255, 255);
+        let part_of_cell_in_viewport = tile.coord.cell_rect().intersected(VIEWPORT);
         assert_eq!(
-            raster_space.coverage_of_tile(&band_tile_keys, tile, tile.coord.cell_rect(), white),
+            raster_space.coverage_of_tile(&band_tile_keys, tile, part_of_cell_in_viewport, white),
             TileCoverage::Unknown
         );
     }
@@ -3028,14 +3087,7 @@ mod tests {
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
         let mut innermost = root;
         for _ in 0..20_000 {
-            innermost = tree.append_clip_node_under(
-                innermost,
-                ClipNodeData::Rect(ClipData {
-                    rect: VIEWPORT.to_float(),
-                    corner_radii: CornerRadii::default(),
-                    mode: ClipMode::Intersect,
-                }),
-            );
+            innermost = tree.append_clip_node_under(innermost, ClipNodeData::rect_clip(VIEWPORT.to_float()));
             innermost = tree.append_effect_node_under(innermost, effects(1.0, CompositingAndBlendingOperator::Normal));
         }
         let multiplied_fill = FillRect {
@@ -3056,9 +3108,9 @@ mod tests {
         let tile = band_tile_keys
             .tile(TileCoord::new(0, 0), stack.base_layer)
             .expect("the base layer holds a tile at every shown cell");
-        let area = tile.coord.cell_rect();
+        let part_of_cell_in_viewport = tile.coord.cell_rect().intersected(VIEWPORT);
         assert_eq!(
-            raster_space.coverage_of_tile(&band_tile_keys, tile, area, Color::TRANSPARENT),
+            raster_space.coverage_of_tile(&band_tile_keys, tile, part_of_cell_in_viewport, Color::TRANSPARENT),
             TileCoverage::Opaque
         );
     }
@@ -3140,11 +3192,7 @@ mod tests {
         let (mut tree, mut context) = tree_with_root_isolation_effect(1.0);
         for _ in 0..CHAIN_LENGTH {
             let clip = tree.append_clip(
-                ClipNodeData::Rect(ClipData {
-                    rect: VIEWPORT.to_float(),
-                    corner_radii: CornerRadii::default(),
-                    mode: ClipMode::Intersect,
-                }),
+                ClipNodeData::rect_clip(VIEWPORT.to_float()),
                 context.clip,
                 context.spatial,
             );
@@ -3155,18 +3203,16 @@ mod tests {
         }
         let display_list =
             DisplayListStorage::of_builder(&ListOfOneChunk::default().with(fill(VIEWPORT, GREEN), context).builder);
-        let stack = LayerStack::one_layer_replaying_whole_list(
-            VIEWPORT,
-            display_list.whole_span(),
-            None,
-            LayeringObstacles::default(),
-        );
+        let stack = one_layer_replaying_whole_list_within(VIEWPORT, &display_list);
         let list_keying = TileKeyingOfList::new(&display_list, &tree, &stack, NO_FRAME_STATE);
         let geometry = geometry_of_space(&tree, &stack, RasterSpaceIndex::VIEWPORT);
         let raster_space = TileKeyingOfRasterSpace::new(&list_keying, &geometry);
         let mut band_tile_keys = raster_space.bind_band(&stack, BandIndex(0));
         key_band(&raster_space, &mut band_tile_keys, &stack, BandIndex(0), VIEWPORT);
-        assert_eq!(tiles_within(&band_tile_keys, VIEWPORT).len(), 4);
+        assert_eq!(
+            tiles_within(&band_tile_keys, VIEWPORT).len() as u64,
+            CellRange::touched_by(VIEWPORT).cell_count()
+        );
         assert_ne!(raster_space.content_hash_of_composited_effect(context.effect), 0);
     }
 
@@ -3215,7 +3261,7 @@ mod tests {
             BackdropReadsOfBand::new(
                 (0..count as i32)
                     .map(|index| {
-                        let region = IntRect::new(600 + index, 10, 1, 1);
+                        let region = IntRect::new(TILE_WIDTH_IN_DEVICE_PIXELS + 88 + index, 10, 1, 1);
                         BackdropReadInLayer {
                             first_record_position: ListPosition::new(ChunkIndexInList(0), 100 + index as u32),
                             region_reach: Reach::Within(region),
@@ -3263,12 +3309,7 @@ mod tests {
             .with(fill(VIEWPORT, GREEN), root)
             .with(fill(region_past_extent_limit, BLUE), frosted);
         let display_list = DisplayListStorage::of_builder(&list.builder);
-        let stack = LayerStack::one_layer_replaying_whole_list(
-            VIEWPORT,
-            display_list.whole_span(),
-            None,
-            LayeringObstacles::default(),
-        );
+        let stack = one_layer_replaying_whole_list_within(VIEWPORT, &display_list);
         let list_keying = TileKeyingOfList::new(&display_list, &tree, &stack, NO_FRAME_STATE);
         let geometry = geometry_of_space(&tree, &stack, RasterSpaceIndex::VIEWPORT);
         let raster_space = TileKeyingOfRasterSpace::new(&list_keying, &geometry);
@@ -3287,7 +3328,10 @@ mod tests {
             BandIndex(0),
             &[VIEWPORT],
         );
-        assert_eq!(tiles_within(&band_tile_keys, VIEWPORT).len(), 4);
+        assert_eq!(
+            tiles_within(&band_tile_keys, VIEWPORT).len() as u64,
+            CellRange::touched_by(VIEWPORT).cell_count()
+        );
     }
 
     // A box that the compositor scales up from nothing shows at a tiny part of its raster scale at first.
@@ -3299,7 +3343,7 @@ mod tests {
         let animated_space = RasterSpaceIndex(1);
         let band = band_of_space(&stack, animated_space);
         let shown_rect = viewport_in_space_scaled_by(1.0e-4);
-        assert!(CellRange::touched_by(shown_rect).cell_count() > 100_000_000);
+        assert!(CellRange::touched_by(shown_rect).cell_count() > 50_000_000);
 
         let frame = (&*display_list, &at_start, &stack);
         let (keyed_at_tiny_scale, counts) =
@@ -3331,13 +3375,7 @@ mod tests {
         let tree = tree.with_visual_animation_samples(0);
         let stack = stack_of(&display_list, &tree);
         let position_of_box = ListPosition::new(ChunkIndexInList(1), 0);
-        let band_of_box = BandIndex(
-            stack
-                .bands
-                .iter()
-                .position(|band| band.record_spans.iter().any(|span| span.contains(position_of_box)))
-                .expect("a band holds the box"),
-        );
+        let band_of_box = band_holding(&stack, position_of_box);
         assert_ne!(stack.bands[band_of_box.0].layer_below_all_cuts, stack.base_layer);
         let scrolled_by_200 = VIEWPORT.translated(0, 200);
         assert_eq!(CellRange::touched_by(scrolled_by_200), CellRange::touched_by(VIEWPORT));
@@ -3367,7 +3405,7 @@ mod tests {
         assert_eq!(stack.base_layer, stack.bands[0].layer_below_all_cuts);
         // The band of the base layer holds a tile at every cell it shows.
         let shown_rect = viewport_in_space_scaled_by(1.0e-4);
-        let moved_shown_rect = shown_rect.translated(10 * TILE_SIZE_IN_DEVICE_PIXELS, 0);
+        let moved_shown_rect = shown_rect.translated(10 * TILE_WIDTH_IN_DEVICE_PIXELS, 0);
         let (band_tile_keys, counts) = band_tile_keys_after_frames_showing(
             (&display_list, &tree, &stack),
             RasterSpaceIndex::VIEWPORT,
@@ -3425,17 +3463,8 @@ mod tests {
     // A band of what a mask holds can leave out the declaration of the mask's content, which another band holds.
     #[test]
     fn a_tile_of_masked_content_is_keyed_with_the_content_its_mask_declares_in_a_chunk_its_band_does_not_hold() {
-        use crate::visual_context::{MaskData, MaskLayerOrigin};
         let (mut tree, root) = tree_with_root_isolation_effect(1.0);
-        let masked = tree.append_effect_node_under(
-            root,
-            EffectNodeData::Mask(MaskData {
-                rect: IntRect::new(0, 0, 100, 100),
-                kind: libgfx_rust::MaskKind::Alpha,
-                origin: MaskLayerOrigin::CssMaskLayers,
-                masks_backdrop: false,
-            }),
-        );
+        let masked = alpha_mask(&mut tree, root, IntRect::new(0, 0, 100, 100));
         let content_hash_of_tile_of_masked_box_with_mask_content_of = |color_of_mask_content: Color| {
             let mut builder = DisplayListBuilder::new();
             let declaration = builder.begin_group::<DeclareMaskContent>(Vec::new());
@@ -3455,12 +3484,7 @@ mod tests {
                 chunk_of(fill(IntRect::new(10, 10, 80, 80), BLUE), masked),
             ])
             .unwrap();
-            let mut masked_box_alone = LayerStack::one_layer_replaying_whole_list(
-                VIEWPORT,
-                display_list.whole_span(),
-                None,
-                LayeringObstacles::default(),
-            );
+            let mut masked_box_alone = one_layer_replaying_whole_list_within(VIEWPORT, &display_list);
             let chunk_of_masked_box = ChunkIndexInList(1);
             masked_box_alone.bands[0].record_spans = vec![ListSpan {
                 begin: ListPosition::new(chunk_of_masked_box, 0),
@@ -3490,5 +3514,53 @@ mod tests {
             content_hash_of_tile_of_masked_box_with_mask_content_of(GREEN),
             content_hash_of_tile_of_masked_box_with_mask_content_of(RED)
         );
+    }
+
+    // A group around the whole page, as an isolated root element makes, with a masked box in one cell and another box
+    // of the group in a cell the masked box does not reach.
+    #[test]
+    fn a_tile_holds_only_the_records_that_reach_it_in_a_group_that_holds_a_mask() {
+        let (mut tree, root) = tree_with_root_isolation_effect(1.0);
+        let group = tree.append_effect_node_under(root, effects(1.0, CompositingAndBlendingOperator::Normal));
+        let masked = alpha_mask(&mut tree, group, IntRect::new(0, 0, 100, 100));
+        let masked_box = IntRect::new(10, 10, 80, 80);
+        let far_box = IntRect::new(10, 530, 80, 40);
+        assert_ne!(cell_of(masked_box), cell_of(far_box));
+        let content_hashes_of_tiles_of_masked_box_and_far_box_of = |color_of_far_box: Color| {
+            let mut list = ListOfOneChunk::default().with(fill(masked_box, BLUE), masked);
+            let far_box_position = ListPosition::new(ChunkIndexInList(0), list.builder.byte_size() as u32);
+            list = list.with(fill(far_box, color_of_far_box), group);
+            let display_list = list.storage();
+            let stack = stack_of(&display_list, &tree);
+            let band_index = band_of_space(&stack, RasterSpaceIndex::VIEWPORT);
+            let layer_index = stack.bands[band_index.0].layer_below_all_cuts;
+            let (band_tile_keys, _) = band_tile_keys_after_frames_showing(
+                (&display_list, &tree, &stack),
+                RasterSpaceIndex::VIEWPORT,
+                band_index,
+                &[VIEWPORT],
+            );
+            let tile_of_masked_box = band_tile_keys.tile(cell_of(masked_box), layer_index).unwrap();
+            let tile_of_far_box = band_tile_keys.tile(cell_of(far_box), layer_index).unwrap();
+            assert!(
+                !band_tile_keys
+                    .record_spans_of_tiles([tile_of_masked_box])
+                    .iter()
+                    .any(|span| span.contains(far_box_position))
+            );
+            assert!(
+                band_tile_keys
+                    .record_spans_of_tiles([tile_of_far_box])
+                    .iter()
+                    .any(|span| span.contains(far_box_position))
+            );
+            (tile_of_masked_box.content_hash, tile_of_far_box.content_hash)
+        };
+        let (tile_of_masked_box_beside_green, tile_of_green_far_box) =
+            content_hashes_of_tiles_of_masked_box_and_far_box_of(GREEN);
+        let (tile_of_masked_box_beside_red, tile_of_red_far_box) =
+            content_hashes_of_tiles_of_masked_box_and_far_box_of(RED);
+        assert_eq!(tile_of_masked_box_beside_green, tile_of_masked_box_beside_red);
+        assert_ne!(tile_of_green_far_box, tile_of_red_far_box);
     }
 }

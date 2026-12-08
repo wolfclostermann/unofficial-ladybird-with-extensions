@@ -24,7 +24,6 @@
 #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
-#include <LibWebView/LocalFileRoot.h>
 #include <LibWebView/NavigationInitiator.h>
 #include <LibWebView/RequestServerManager.h>
 #include <time.h>
@@ -39,11 +38,18 @@ class WEBVIEW_API NavigationLoader final
 public:
     AK_ALLOC_WITH_KMALLOC;
 
+    // Whether the UI process may read the local file that the request's file: URL names, for the process creating the
+    // document: the UI process admitted a navigation to the URL, or its entry's document state held local file content.
+    enum class MayReadLocalFile : bool {
+        No,
+        Yes,
+    };
+
     // The initiator decides which files of an extension the navigation may read. Moving through session history reads
     // what an entry held before.
-    static NonnullRefPtr<NavigationLoader> create(Web::HTML::NavigationPopulationRequest request, LocalFileAccess local_file_access = {}, NavigationInitiator initiator = NavigationInitiator::Traversal {})
+    static NonnullRefPtr<NavigationLoader> create(Web::HTML::NavigationPopulationRequest request, MayReadLocalFile may_read_local_file = MayReadLocalFile::No, NavigationInitiator initiator = NavigationInitiator::Traversal {})
     {
-        return adopt_ref(*new NavigationLoader(move(request), move(local_file_access), move(initiator)));
+        return adopt_ref(*new NavigationLoader(move(request), may_read_local_file, move(initiator)));
     }
 
     // Whether the UI process reads the document a URL names for a navigation, rather than the process that ran the
@@ -90,7 +96,6 @@ public:
     // The host's client that RequestServer was told may adopt the response body.
     Optional<int> response_body_adopter_client_id() const { return m_response_body_adopter_client_id; }
     Web::HTML::NavigationPopulationRequest const& request() const { return m_request; }
-    Optional<LocalFileRoot> const& local_file_root() const { return m_local_file_root; }
     // The extension whose manifest lists the page the UI process read for the navigation as one of its sandboxed pages.
     Optional<String> const& sandboxed_page_of_extension() const { return m_sandboxed_page_of_extension; }
     Web::HTML::NavigationPopulationResult const& result() const;
@@ -122,10 +127,10 @@ public:
     static void discard(WebContentClient const& population_worker, Web::HTML::NavigationPopulationResult&);
 
 private:
-    NavigationLoader(Web::HTML::NavigationPopulationRequest request, LocalFileAccess local_file_access, NavigationInitiator initiator)
+    NavigationLoader(Web::HTML::NavigationPopulationRequest request, MayReadLocalFile may_read_local_file, NavigationInitiator initiator)
         : m_request(move(request))
         , m_requested_url(m_request.history_entry.url)
-        , m_local_file_access(move(local_file_access))
+        , m_may_read_local_file(may_read_local_file)
         , m_initiator(move(initiator))
     {
     }
@@ -133,15 +138,14 @@ private:
     struct LocalFile {
         ByteBuffer contents;
         time_t modified_time { 0 };
-        ByteString canonical_path;
     };
     void read_local_file_for_response();
-    Optional<LocalFileRoot> root_of_local_file(ByteString const& canonical_path) const;
     void did_read_local_file_for_response(ErrorOr<LocalFile>);
     void read_privileged_document_for_response(WebContentClient const& population_worker, CanonicalNavigable const&);
     void apply_content_security_policies_of_extension_page(HTTP::HeaderList&);
 
     void determine_the_origin_of_the_response();
+    bool response_may_be_shown_in_the_pdf_viewer() const;
     bool reported_urls_match_the_response_url(URL::URL const&) const;
     bool reports_an_http_response_of_its_own() const;
     void did_acquire(bool succeeded);
@@ -152,9 +156,8 @@ private:
     Web::HTML::NavigationPopulationRequest m_request;
     // The URL the request was made for, before the process that fetched the response reported where it ended up.
     URL::URL m_requested_url;
-    LocalFileAccess m_local_file_access;
+    MayReadLocalFile m_may_read_local_file { MayReadLocalFile::No };
     NavigationInitiator m_initiator;
-    Optional<LocalFileRoot> m_local_file_root;
     Optional<String> m_sandboxed_page_of_extension;
     Optional<Web::HTML::NavigationPopulationResult> m_result;
     RefPtr<Requests::Request> m_response_body_request;

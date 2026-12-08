@@ -49,7 +49,7 @@ ALLOWED_REALM_MENTIONS = {
     "Clipboard": (4, 6, "the C++ facades create the Rust objects in a given realm"),
     "ContentSecurityPolicy": (
         6,
-        13,
+        15,
         "CSP violation/report objects and callbacks still materialize JS-facing values; "
         "the C++ glue of the Rust SecurityPolicyViolationEvent creates it in a given realm",
     ),
@@ -70,20 +70,21 @@ ALLOWED_REALM_MENTIONS = {
     ),
     "Fetch": (
         22,
-        64,
+        51,
         "Fetch bodies, headers, requests, responses, response views, and controllers still materialize JS values/streams; "
-        "BodyStreamPullSource creates body streams and materializes their pulls and errors on the consumer side, each in "
-        "its stream's realm; Body.textStream() creates its empty stream or streaming decoder in the receiver's realm; "
-        "the Rust XMLHttpRequest extracts bodies and aborts fetch controllers in its relevant realm",
+        "a fetch controller keeps the realm that started its fetch, in which its agent runs the rest of a response's "
+        "handover; BodyStreamPullSource creates body streams and materializes their pulls and errors on the consumer side, "
+        "each in its stream's realm; Body.textStream() creates its empty stream or streaming decoder in the receiver's "
+        "realm; the Rust XMLHttpRequest extracts bodies and aborts fetch controllers in its relevant realm",
     ),
     "FileAPI": (2, 9, "Blob glue still creates streams and buffers in selected realms"),
     "HTML": (
-        66,
-        191,
+        87,
+        230,
         "HTML algorithms still contain structured serialization, including canvas, navigation transfer/reconstruction, worker/worklet, and event realm use, and cross-origin Window/Location property functions are created in the current realm; window postMessage glue supplies principal realms and routes remote messages; "
         "the C++ glue of the Rust structured serialization creates platform objects and SharedArrayBuffers in a given realm; "
-        "the C++ glue of the Rust Storage, StorageEvent and MessageEvent creates them in a given realm, "
-        "and the C++ glue of the Rust DataTransfer wraps its item list in a given realm; "
+        "the C++ glue of the Rust Storage and of the Rust events creates them in a given realm, "
+        "and the C++ glue of the Rust DragDataStore wraps file-system entries in a given realm; "
         "values that must not cross wrapper worlds (history state, event payloads, window.event, opener, child "
         "WindowProxies, customElements, video frame metadata) are kept or made per world, so they take the reading realm",
     ),
@@ -114,7 +115,12 @@ ALLOWED_REALM_MENTIONS = {
         5,
         "the C++ glue of the Rust PictureInPictureEvent creates it and wraps windows in a given realm",
     ),
-    "SVG": (2, 8, "SVG length objects still store/use realms for detached/reflected JS/CSS materialization"),
+    "SVG": (
+        4,
+        11,
+        "SVG length objects still store/use realms for detached/reflected JS/CSS materialization; the C++ glue of the "
+        "Rust TimeEvent creates it in a given realm",
+    ),
     "ServiceWorker": (
         6,
         41,
@@ -143,8 +149,8 @@ ALLOWED_REALM_MENTIONS = {
     "WebGL": (4, 8, "WebGL contexts are created in the realm of their canvas, and their events in it"),
     "WebLocks": (2, 4, "the C++ glue creates a Rust LockManager and schedules Rust steps in selected realms"),
     "WebRTC": (
-        13,
-        22,
+        15,
+        26,
         "peer connections, data channels and senders resolve promises and fire events in their relevant realm, encoded "
         "frames are constructed and deserialized in the worker's realm, and the stats report's maplike glue",
     ),

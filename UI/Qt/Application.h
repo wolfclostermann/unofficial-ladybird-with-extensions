@@ -33,6 +33,7 @@
 class QAction;
 class QMenu;
 class QMenuBar;
+class QMimeData;
 class QWidget;
 
 namespace Ladybird {
@@ -222,6 +223,8 @@ public:
     QAction* toggle_bookmark_bar_action();
     QAction* toggle_sidebar_action();
     QAction* open_location_action();
+    QAction* navigate_back_action();
+    QAction* navigate_forward_action();
     QAction* reload_action();
     QAction* reload_bypassing_cache_action();
     QAction* stop_action();
@@ -326,6 +329,7 @@ private:
     virtual bool platform_reports_scroll_momentum() const override;
     virtual bool platform_scrolls_elastically() const override;
     virtual bool platform_scrollbar_track_press_jumps() const override;
+    virtual bool platform_scrollbars_always_shown() const override;
     virtual bool platform_prefers_reduced_motion() const override;
     virtual bool platform_prefers_more_contrast() const override;
     virtual Vector<String> platform_preferred_languages() const override;
@@ -443,5 +447,7 @@ private:
     // Kept until a window shows it: on macOS, the last window can close while the system probe is still running.
     Optional<OpenSSLMismatch> m_openssl_mismatch_awaiting_window;
 };
+
+Web::Clipboard::SystemClipboardItem clipboard_item_from_mime_data(QMimeData const&);
 
 }

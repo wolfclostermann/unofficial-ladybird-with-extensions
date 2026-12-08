@@ -57,7 +57,7 @@ shutil.rmtree(PROFILE, ignore_errors=True)
 def start(extra=()):
     log = open(os.path.join(S, "webdriver-4.log"), "a")
     return subprocess.Popen(
-        [os.path.join(BIN, "WebDriver"), "--headless", f"--port={PORT}", f"--profile-path={PROFILE}"] + list(extra),
+        [os.path.join(BIN, "ladybird-driver"), "--headless", f"--port={PORT}", f"--profile-path={PROFILE}"] + list(extra),
         stdout=log,
         stderr=log,
     )

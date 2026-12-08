@@ -569,6 +569,23 @@ pub(crate) fn place_child(
         abspos_boxes_placed_with_it.extend(lay_out_pending_abspos_children(run, batch));
     }
     let node_facts = NodeFacts::new(pass, node);
+    if node_facts.is_box()
+        && !crate::painting::style_queries::kind_is_svg_element_box(node_facts.data().kind.get())
+        && node_facts
+            .computed_values_view_if_styled()
+            .is_some_and(|style| crate::painting::style_queries::clip_path_is_url(style.mask()))
+    {
+        let metrics = &geometry.cells;
+        let collapsed = metrics.uses_collapsing_borders_model();
+        svg_formatting_context::lay_out_clip_path_of_css_box(
+            run,
+            node,
+            pass.frame.size_to_physical(
+                metrics.border_box_inline_size(collapsed),
+                metrics.border_box_block_size(collapsed),
+            ),
+        );
+    }
     let committed_offset = point_add(
         offset,
         committed_offset_delta_at_placement(
@@ -881,6 +898,15 @@ fn box_baseline_for_purpose(
             // Specifies last-baseline alignment.
             baseline_source::LAST => baseline_set = BaselineSet::Last,
             _ if flex_or_grid_baseline || inline_table_baseline => baseline_set = BaselineSet::First,
+            _ if facts.is_block_container()
+                && (display.is_flow_inside() || display.is_flow_root_inside())
+                && !facts.uses_button_layout() =>
+            {
+                // A block container with no contributing line has no inline-alignment baseline, even when its
+                // contents provide table baselines for other alignment contexts.
+                // https://www.w3.org/TR/CSS22/visudet.html#leading
+                content_baselines.last = content_baselines.inline_alignment;
+            }
             _ => content_baselines.last = content_baselines.inline_alignment.or(content_baselines.last),
         }
     }
@@ -990,6 +1016,24 @@ pub(crate) fn baselines_laid_out_child_gives_container(
     child: LaidOutChild<'_, impl BoxMetricCells>,
 ) -> DerivedBaselines {
     let baseline = |baseline_set, purpose| {
+        if purpose == BaselinePurpose::InlineAlignment {
+            let facts = NodeFacts::new(pass, child.node);
+            let display = facts.display();
+            // Block-level tables don't contribute line baselines to their containing block. Ordinary blocks
+            // preserve that absence through nesting; scroll containers can synthesize a margin-edge baseline.
+            // https://www.w3.org/TR/CSS22/visudet.html#leading
+            if facts.is_table_wrapper()
+                || (facts.is_block_container()
+                    && (display.is_flow_inside() || display.is_flow_root_inside())
+                    && !facts.uses_button_layout()
+                    && !facts.is_scroll_container()
+                    && StyleValues::for_node(pass, child.node).baseline_source()
+                        == crate::css::css_enums::baseline_source::AUTO
+                    && child.content_baselines.inline_alignment.is_none())
+            {
+                return None;
+            }
+        }
         baseline_of_laid_out_child_for_purpose(pass, child, baseline_set, ChildBaselineSource::Own, purpose)
     };
     DerivedBaselines {
@@ -1932,6 +1976,11 @@ fn size_block_level_root_ahead_of_its_contents(
     sized_root: sizing_context::SizedCells<'_>,
     input: &LayoutInput,
 ) -> Option<AvailableSpace> {
+    // A root whose block size its parent forces (the anonymous content box of a fieldset, e.g.) takes that size, which
+    // dimension_block_level_root() installs, rather than one resolved from its own auto block size.
+    if input.sizing.forced_content_block_size.get().is_some() {
+        return None;
+    }
     let node = run.box_;
     let root = sized_root.cells;
     let constraints = input.containing_block_constraints;

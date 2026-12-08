@@ -2263,23 +2263,16 @@ void ExtensionHost::tabs_call(WebContentPage& page, LoadedExtension const& exten
     }
 
     // NB: Duplicating a tab opens what the tab shows, which the extension did not choose, so it doesn't go through
-    //     extension_navigation(). The copy may read no more local files than the original does, and a page of the
-    //     browser's, whose page talks to the browser, is not copied.
+    //     extension_navigation(). A page of the browser's, whose page talks to the browser, is not copied.
     if (function == "duplicate"sv) {
-        LocalFileAccess local_file_access;
-        if (view->has_traversable()) {
-            auto const& document = view->traversable().active_document();
-            if (document.web_ui_host().has_value())
-                return complete(error(MUST(String::formatted("Cannot duplicate a tab showing {}", view->url().serialize()))));
-            if (auto const& root = document.local_file_root(); root.has_value())
-                local_file_access = Vector { *root };
-        }
+        if (view->has_traversable() && view->traversable().active_document().web_ui_host().has_value())
+            return complete(error(MUST(String::formatted("Cannot duplicate a tab showing {}", view->url().serialize()))));
 
         auto url = view->url();
         auto new_view = Application::the().open_blank_new_tab(Web::HTML::ActivateTab::Yes, &*view);
         if (!new_view.has_value())
             return complete(error("Tabs cannot be created here"sv));
-        new_view->load(new_view->traversable().prepare_navigation(url), NavigationInitiator::Extension { extension.id }, move(local_file_access));
+        new_view->load(new_view->traversable().prepare_navigation(url), NavigationInitiator::Extension { extension.id });
         return complete(tab_result(*new_view));
     }
 

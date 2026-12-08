@@ -452,6 +452,15 @@ bool CompositorConnection::rasterize_last_recording(Layout::RustFFI::DocumentHos
     return did_rasterize(Layout::RustFFI::render_state_rasterize_last_recording(to_ffi_with_one_reference(), m_poster->to_ffi_with_one_reference(), token, &document_host, &read, target.ptr()));
 }
 
+bool CompositorConnection::rasterize_element(Layout::RustFFI::DocumentHost const& document_host, Layout::BegunRead const& read, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const& inputs, Compositing::RustFFI::NodeSlotId element, Layout::RustFFI::FfiRecordingPublishCallbacks const& publish, Optional<CSSPixelSize> maximum_size, Optional<CSSPixelPoint> point_in_viewport, Layout::RustFFI::FfiElementRasterTarget const& target, CSSPixelSize& size, CSSPixelPoint& point_in_raster)
+{
+    if (!can_send_message_to_compositor())
+        return false;
+
+    auto token = m_next_rasterization_token++;
+    return did_rasterize(Layout::RustFFI::render_state_rasterize_element(to_ffi_with_one_reference(), m_poster->to_ffi_with_one_reference(), token, &document_host, &read, viewport, inputs, element, publish, maximum_size.has_value() ? &*maximum_size : nullptr, point_in_viewport.has_value() ? &*point_in_viewport : nullptr, target, &size, &point_in_raster));
+}
+
 bool CompositorConnection::did_rasterize(Layout::RustFFI::RasterizationOutcome outcome)
 {
     switch (outcome) {
@@ -649,6 +658,7 @@ Compositing::PendingAsyncScrollUpdates CompositorConnection::take_pending_async_
     updates.boxes_in_user_scroll_gesture = pending->boxes_in_user_scroll_gesture;
     updates.boxes_whose_user_scroll_gesture_ended = move(pending->boxes_whose_user_scroll_gesture_ended);
     updates.wheel_latched_scroller = pending->wheel_latched_scroller;
+    updates.context_user_input_scroll_count = pending->context_user_input_scroll_count;
     // Whether a gesture is in progress is a state the compositor process keeps current; the rest
     // was consumed here.
     pending->scroll_offsets.clear();
@@ -671,6 +681,7 @@ void CompositorConnection::merge_async_scroll_updates(Web::CompositorContextId c
     // Whether a gesture is in progress is a state, not an event: the newest publication decides it.
     bool const is_newest = updates.sequence >= pending.sequence;
     pending.sequence = max(pending.sequence, updates.sequence);
+    pending.context_user_input_scroll_count = max(pending.context_user_input_scroll_count, updates.context_user_input_scroll_count);
     for (auto const& scroll_offset : updates.scroll_offsets) {
         auto existing = pending.scroll_offsets.find_if([&](auto const& existing) { return existing.stable_node_id == scroll_offset.stable_node_id; });
         if (existing != pending.scroll_offsets.end()) {
@@ -719,8 +730,10 @@ void CompositorConnection::hurry_rendering_opportunity(Web::CompositorContextId 
 void CompositorConnection::request_screenshot(Web::CompositorContextId context_id, NonnullRefPtr<Gfx::Bitmap> target_bitmap, Function<void(ScreenshotResult)>&& callback)
 {
     if (!can_send_message_to_compositor()) {
+        // A transport that has closed may not have told the page yet.
+        did_lose_compositor();
         if (callback)
-            callback(ScreenshotResult::Failed);
+            callback(ScreenshotResult::CompositorLost);
         return;
     }
 
@@ -755,19 +768,19 @@ void CompositorConnection::mouse_event(u64 page_id, Web::MouseEvent event)
 void CompositorConnection::request_rendering_update()
 {
     for (auto& navigable : Web::HTML::all_local_navigables()) {
-        if (navigable->is_local_root() && navigable->has_compositor_context())
-            navigable->page().client().request_frame();
+        if (navigable.is_local_root() && navigable.has_compositor_context())
+            navigable.page().client().request_frame();
     }
 }
 
-void CompositorConnection::rendering_opportunity(Web::CompositorContextId context_id, i64 frame_time_nanoseconds, double frame_interval_milliseconds)
+void CompositorConnection::rendering_opportunity(Web::CompositorContextId context_id, i64 frame_time_nanoseconds, double frame_interval_milliseconds, double display_interval_milliseconds, Compositing::RenderingOpportunityFrameTime frame_time_kind)
 {
     for (auto& navigable : Web::HTML::all_local_navigables()) {
-        if (!navigable->is_local_root() || !navigable->has_compositor_context())
+        if (!navigable.is_local_root() || !navigable.has_compositor_context())
             continue;
-        if (navigable->compositor_context().id() != context_id)
+        if (navigable.compositor_context().id() != context_id)
             continue;
-        navigable->page().client().rendering_opportunity(frame_time_nanoseconds, frame_interval_milliseconds);
+        navigable.page().client().rendering_opportunity(frame_time_nanoseconds, frame_interval_milliseconds, display_interval_milliseconds, frame_time_kind);
         return;
     }
 }
@@ -775,9 +788,9 @@ void CompositorConnection::rendering_opportunity(Web::CompositorContextId contex
 void CompositorConnection::animated_content_moved_under_pointer(Web::CompositorContextId context_id, i64 frame_time_nanoseconds)
 {
     for (auto& navigable : Web::HTML::all_local_navigables()) {
-        if (!navigable->has_compositor_context() || navigable->compositor_context().id() != context_id)
+        if (!navigable.has_compositor_context() || navigable.compositor_context().id() != context_id)
             continue;
-        navigable->event_handler().note_animated_content_moved_under_pointer(frame_time_nanoseconds);
+        navigable.event_handler().note_animated_content_moved_under_pointer(frame_time_nanoseconds);
         return;
     }
 }
@@ -787,7 +800,7 @@ void CompositorConnection::overlay_scrollbar_visibilities_changed(Vector<Web::Ov
     // Each scroller belongs to the active document of one of our navigables, which takes its scrollbar's visibility.
     for (auto const& visibility : visibilities) {
         for (auto& navigable : Web::HTML::all_local_navigables()) {
-            if (navigable->set_overlay_scrollbar_hidden(visibility.scroller_stable_node_id, visibility.vertical, visibility.hidden))
+            if (navigable.set_overlay_scrollbar_hidden(visibility.scroller_stable_node_id, visibility.vertical, visibility.hidden))
                 break;
         }
     }
@@ -821,7 +834,7 @@ void CompositorConnection::paint_contexts_for_screenshot(u64 preparation_id, Vec
     GC::RootVector<GC::Ref<Web::HTML::LocalNavigable>> navigables;
     for (auto context_id : context_ids.in_reverse()) {
         for (auto& navigable : Web::HTML::all_local_navigables()) {
-            if (navigable->has_been_destroyed() || !navigable->has_compositor_context() || navigable->compositor_context().id() != context_id)
+            if (navigable.has_been_destroyed() || !navigable.has_compositor_context() || navigable.compositor_context().id() != context_id)
                 continue;
             navigables.append(navigable);
             break;
@@ -872,18 +885,19 @@ void CompositorConnection::did_lose_compositor()
     stop_registering_resources_with_compositor(*m_poster);
     m_poster->detach_from_transport();
 
+    // The page hears of the loss first, since the callbacks below check for it.
+    if (on_compositor_lost)
+        on_compositor_lost();
+
     for (auto& entry : m_screenshots) {
         if (entry.value.callback)
-            entry.value.callback(ScreenshotResult::Failed);
+            entry.value.callback(ScreenshotResult::CompositorLost);
     }
     m_screenshots.clear();
 
     // Nothing will answer the preparations now, and a screenshot that waits for one goes on without a compositor.
     for (auto& entry : exchange(m_remote_descendant_preparations, {}))
         entry.value();
-
-    if (on_compositor_lost)
-        on_compositor_lost();
 }
 
 bool CompositorConnection::can_send_message_to_compositor() const

@@ -14,8 +14,6 @@
 #include <LibWeb/CSS/Invalidation/FormControlInvalidator.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/StyleValues/DisplayStyleValue.h>
-#include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
-#include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ElementFactory.h>
 #include <LibWeb/DOM/Event.h>
@@ -45,10 +43,8 @@
 
 namespace Web::HTML {
 
-GC_DEFINE_ALLOCATOR(HTMLSelectElement);
-
-HTMLSelectElement::HTMLSelectElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : HTMLElement(document, move(qualified_name))
+HTMLSelectElement::HTMLSelectElement(DOM::RustMadePrefix prefix)
+    : HTMLElement(prefix)
 {
 }
 
@@ -206,7 +202,7 @@ GC::Ref<DOM::HTMLCollection> HTMLSelectElement::selected_options()
             }
             return false;
         });
-        m_selected_options = DOM::HTMLCollection::create(*this, DOM::HTMLCollection::Scope::Descendants, filter, DOM::HTMLCollection::AttributeInvalidationType::None, nullptr, DOM::HTMLCollection::Kind::SelectedOptions);
+        m_selected_options = DOM::HTMLCollection::create(*this, DOM::HTMLCollection::Scope::Descendants, filter, DOM::HTMLCollection::AttributeInvalidationType::None, DOM::HTMLCollection::Kind::SelectedOptions);
     }
     return *m_selected_options;
 }
@@ -675,7 +671,10 @@ void HTMLSelectElement::form_associated_element_attribute_changed(Utf16FlyString
     // NB: The size and multiple attributes decide whether the select renders as a drop-down box or a list box.
     if ((name == HTML::AttributeNames::size || name == HTML::AttributeNames::multiple) && shadow_root()
         && renders_as_list_box() != !!m_list_box_element) {
-        set_shadow_root(nullptr);
+        // The removed slot and the options manually assigned to it would otherwise keep each other alive.
+        if (m_list_box_slot)
+            m_list_box_slot->assign({});
+        shadow_root()->remove_all_children();
         m_inner_text_element = nullptr;
         m_selected_label_element = nullptr;
         m_label_sizer_element = nullptr;
@@ -686,11 +685,12 @@ void HTMLSelectElement::form_associated_element_attribute_changed(Utf16FlyString
         for (auto& option : list_of_options()) {
             if (option->shadow_root())
                 option->set_shadow_root(nullptr);
+            option->m_label_sizer_text = nullptr;
         }
         m_list_box_options.clear();
         m_list_box_anchor_index = {};
         m_list_box_focus_index = {};
-        create_shadow_tree_if_needed();
+        populate_shadow_tree();
     } else if (name == HTML::AttributeNames::size && m_list_box_element) {
         update_list_box();
     }
@@ -730,10 +730,21 @@ void HTMLSelectElement::create_shadow_tree_if_needed()
 
     auto shadow_root = DOM::ShadowRoot::create(document(), *this, Web::DOM::ShadowRootMode::Closed);
     shadow_root->set_user_agent_internal(true);
+    // The slot of a list box is assigned manually. A drop-down box has no slot.
+    shadow_root->set_slot_assignment(DOM::SlotAssignmentMode::Manual);
     set_shadow_root(shadow_root);
 
+    populate_shadow_tree();
+}
+
+void HTMLSelectElement::populate_shadow_tree()
+{
+    auto shadow_root = this->shadow_root();
+    VERIFY(shadow_root);
+    VERIFY(!shadow_root->has_children());
+
     if (renders_as_list_box()) {
-        create_list_box_shadow_tree(shadow_root);
+        create_list_box_shadow_tree(*shadow_root);
         return;
     }
 
@@ -1083,30 +1094,10 @@ bool HTMLSelectElement::renders_as_list_box() const
     return has_attribute(AttributeNames::multiple) || display_size() > 1;
 }
 
-bool HTMLSelectElement::is_presentational_hint(Utf16FlyString const& name) const
-{
-    if (Base::is_presentational_hint(name))
-        return true;
-    return first_is_one_of(name, HTML::AttributeNames::size, HTML::AttributeNames::multiple);
-}
-
-void HTMLSelectElement::apply_presentational_hints(Vector<CSS::StyleProperty>& properties) const
-{
-    Base::apply_presentational_hints(properties);
-
-    // AD-HOC: A list box is as tall as the number of rows its display size asks for, whatever options it holds. Its
-    //         rows are its contents, so size containment keeps that height through its contain-intrinsic-block-size.
-    if (!renders_as_list_box())
-        return;
-    auto rows = max(display_size(), 1u);
-    properties.append({ .property_id = CSS::PropertyID::ContainIntrinsicBlockSize, .value = CSS::LengthStyleValue::create(CSS::Length(rows * list_box_row_height_in_em, CSS::LengthUnit::Em)) });
-}
-
 void HTMLSelectElement::create_list_box_shadow_tree(DOM::ShadowRoot& shadow_root)
 {
     m_list_box_element = MUST(DOM::create_element(document(), HTML::TagNames::div, Namespace::HTML));
     MUST(shadow_root.append_child(*m_list_box_element));
-    shadow_root.set_slot_assignment(DOM::SlotAssignmentMode::Manual);
     m_list_box_slot = as<HTMLSlotElement>(*MUST(DOM::create_element(document(), TagNames::slot, Namespace::HTML)));
     MUST(m_list_box_element->append_child(*m_list_box_slot));
 
@@ -1121,7 +1112,7 @@ void HTMLSelectElement::create_list_box_shadow_tree(DOM::ShadowRoot& shadow_root
         }),
         1, Utf16FlyString {}, &HTML::relevant_realm(*this));
     auto mousedown_callback = GC::Heap::the().allocate<WebIDL::CallbackType>(*mousedown_function, HTML::relevant_realm(*this));
-    m_list_box_element->add_event_listener_without_options(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(mousedown_callback));
+    m_list_box_element->add_event_listener(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(mousedown_callback), {});
 
     update_list_box();
 }
