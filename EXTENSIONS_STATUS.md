@@ -95,12 +95,12 @@ Goal: load unpacked Chrome extensions with `--load-extension=<dir>`, starting wi
   script injection and file requests.
 - `LibWebView/Application.*`, `WebContentPage.*`, `CanonicalNavigable.cpp`, `CanonicalTraversable.cpp`,
   `ViewImplementation.cpp`, `Services/Hub/*`, `UI/Qt/*`: lifecycle hooks, background views and tab order.
-- `LibWeb/WebAuthn/*.idl` and their Rust bindings: `PublicKeyCredential` and the `Authenticator*Response` interfaces,
-  which password managers such as Bitwarden build their passkey results on. Ladybird has no authenticator, so a page
-  that only checked for `PublicKeyCredential` would think it had passkeys: the interfaces are marked
-  `[OnlyWithExtensions]` (`Meta/Utils/webidl_parser.py`, `Meta/Generators/libweb_bindings/intrinsics.py`) and exist
-  only while an extension is loaded. A browser without extensions exposes the same interfaces as stock Ladybird. A
-  page keeps the interfaces it was created with if extensions are loaded or removed while it is open.
+- WebAuthn: upstream implements it (`LibWeb/WebAuthentication/`, with platform passkeys in the browser process), so
+  the fork's `[OnlyWithExtensions]` stubs of `PublicKeyCredential` and the `Authenticator*Response` interfaces, which
+  password managers such as Bitwarden build their passkey results on, were removed after the 2026.49.2 merge. The
+  interfaces are now exposed with or without extensions, as in stock Ladybird. The `[OnlyWithExtensions]` extended
+  attribute is still supported by the generators (`Meta/Utils/webidl_parser.py`,
+  `Meta/Generators/libweb_bindings/intrinsics.py`), though no interface uses it.
 
 Every hook returns early when no extension is loaded, so a browser started without `--load-extension` should behave
 as before.
@@ -405,7 +405,7 @@ Each of these is one piece of code that every caller goes through, so that a new
 | `m_pending_dispatches` not cleared | Fixed | M50 |
 | Alarms not clamped | Fixed (Chromium's minimums and rate limit, D20) | M67 (`d094f2d5ea9`) |
 | Synthetic ctrl/cmd-click tabs | Fixed. The review's "unlimited tabs" was WebDriver's exemption; the real issues were banked presses, no consumption and tab-under | M75–M77 (`cc67012a3ac`, `d81088c0362`, `811fd57d8fd`) |
-| `[OnlyWithExtensions]` WebAuthn interfaces reveal that an extension is installed | **Accepted risk** (D8): kept as in `1b8333c05e7`, since exposing them without an authenticator breaks sites for everyone | — |
+| `[OnlyWithExtensions]` WebAuthn interfaces reveal that an extension is installed | Fixed by upstream (D8 no longer applies): upstream's real WebAuthn exposes the interfaces always, and the fork's stubs were removed after the 2026.49.2 merge | upstream 2026.49.2 |
 | `exclude_matches` and a trailing-dot host | Fixed (hosts canonicalized; an invalid `exclude_matches` fails the load) | M8 (`9ac3ade0cbc`) |
 
 ### 4.3 Deliberately stricter than Chromium
@@ -436,7 +436,6 @@ Each of these is one piece of code that every caller goes through, so that a new
   its bundled custom-elements polyfill in its content scripts. The inline menu works. The Bitwarden rig's
   `autofill-shortcut` gate fails in 1 run in 8 to 1 in 4 ("vault list still loading after unlock"; 2 of 8 runs on
   2026-12-02), with and without M42; the cause is not known.
-- WebAuthn interfaces reveal that an extension is installed (accepted, D8, above).
 - `chrome-extension:` origins are secure contexts, as in every browser.
 - WebDriver's key actions are dispatched inside the renderer, so since M76 a page or extension can't open a link tab
   from a WebDriver key press (its mouse input goes through the UI process and can). Tests press keys through the UI

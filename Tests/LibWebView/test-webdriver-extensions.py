@@ -1254,7 +1254,7 @@ def check_shortcuts_after_restart(session, commands_id):
 
 
 # What a web page sees of the WebAuthn interfaces, which password managers that are extensions build their passkey
-# results on.
+# results on, as Bitwarden does by giving plain objects their prototypes.
 WEBAUTHN_INTERFACES = """
 const done = arguments[0];
 (async () => {
@@ -1272,18 +1272,19 @@ const done = arguments[0];
 
 
 def check_webauthn_interfaces(session, web_page):
-    # Without an extension, they aren't there at all (Tests/LibWeb/Text/input/WebAuthn/PublicKeyCredential-interfaces.html).
+    # They are the same without an extension (Tests/LibWeb/Text/input/WebAuthn/PublicKeyCredential-interfaces.html).
+    # Whether there is a platform authenticator depends on the machine, so only its type is checked.
     session.go(web_page)
     results = session.run_async(WEBAUTHN_INTERFACES)
+    assert isinstance(results, dict) and isinstance(results.pop("platformAuthenticator", None), bool), results
     assert results == {
         "PublicKeyCredential": True,
         "AuthenticatorResponse": True,
         "AuthenticatorAttestationResponse": True,
         "AuthenticatorAssertionResponse": True,
-        "platformAuthenticator": False,
         "madeLikeBitwarden": True,
     }, results
-    print("PASS: web pages get the WebAuthn interfaces while an extension is loaded")
+    print("PASS: web pages get the WebAuthn interfaces, and a password manager can make credentials like Bitwarden")
 
 
 # Whether the extension's background is running, as runtime.getContexts tells, which lists it only while it runs.
