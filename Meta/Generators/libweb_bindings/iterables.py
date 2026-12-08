@@ -278,6 +278,7 @@ def write_iterator_prototype_implementation(
     includes.add("LibJS/Runtime/PrimitiveString.h")
     includes.add("LibJS/Runtime/ValueInlines.h")
     includes.add("LibWeb/WebIDL/ExceptionOrUtils.h")
+    includes.add("LibWeb/Bindings/CrossWorld.h")
     includes.add(iterator_implementation_header_for_interface(interface))
 
     iterator_interface_name = f"{interface.name}Iterator"
@@ -297,6 +298,8 @@ static JS::ThrowCompletionOr<{fully_qualified_name_for_interface(interface)}Iter
         TRY(HTML::perform_a_security_check(vm, this_object, u"next"sv, HTML::SecurityCheckType::Method));
         return vm.throw_completion<JS::TypeError>(JS::ErrorType::NotAnObjectOfType, "{iterator_interface_name}");
     }}
+    // NB: An iterator of another world would give this world the values of that world's target.
+    TRY(Bindings::check_receiver_world(vm, *this_object));
     return iterator;
 }}
 

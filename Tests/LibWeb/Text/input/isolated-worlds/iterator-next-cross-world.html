@@ -1,0 +1,60 @@
+<!doctype html>
+<script src="../include.js"></script>
+<script>
+    asyncTest(async done => {
+        const evaluate = source => internals.evaluateInIsolatedWorld(1, source);
+        evaluate("globalThis.__iso = 'SECRET'");
+
+        // Suppose the page got iterators of the isolated world by some leak.
+        internals.leakValueFromIsolatedWorldForTesting(
+            1,
+            "new URLSearchParams('secret=1').entries()",
+            "isoSearchParamsIterator"
+        );
+        internals.leakValueFromIsolatedWorldForTesting(
+            1,
+            "new Headers({ secret: '1' }).entries()",
+            "isoHeadersIterator"
+        );
+        internals.leakValueFromIsolatedWorldForTesting(
+            1,
+            "new ReadableStream({ start(c) { c.enqueue({ secret: 1 }); c.close(); } }).values()",
+            "isoStreamIterator"
+        );
+
+        const callNext = (ownIterator, receiver) => {
+            try {
+                const result = Object.getPrototypeOf(ownIterator).next.call(receiver);
+                return `returned ${JSON.stringify(result.value)}`;
+            } catch (error) {
+                return error.name;
+            }
+        };
+
+        // A pair iterator implemented in Rust, and one in C++.
+        println(
+            `page's own next() on an isolated URLSearchParams iterator: ${callNext(new URLSearchParams().entries(), isoSearchParamsIterator)}`
+        );
+        println(
+            `page's own next() on an isolated Headers iterator: ${callNext(new Headers().entries(), isoHeadersIterator)}`
+        );
+
+        // An asynchronous iterator rejects its promise.
+        const asyncNext = Object.getPrototypeOf(new ReadableStream().values()).next;
+        const outcome = await asyncNext.call(isoStreamIterator).then(
+            result => `resolved ${JSON.stringify(result.value)}`,
+            error => `rejected ${error.name}`
+        );
+        println(`page's own next() on an isolated ReadableStream iterator: ${outcome}`);
+
+        // Each world's iterators still work for it.
+        println(
+            `page's own iterator: ${callNext(new URLSearchParams().entries(), new URLSearchParams("a=1").entries())}`
+        );
+        println(`page's own Headers iterator: ${callNext(new Headers().entries(), new Headers({ a: "1" }).entries())}`);
+        println(
+            `isolated world's own iterator: ${evaluate("JSON.stringify(new URLSearchParams('a=1').entries().next().value)")}`
+        );
+        done();
+    });
+</script>

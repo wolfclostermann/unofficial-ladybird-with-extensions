@@ -19,7 +19,7 @@ use libjs_rust::api::{
 use crate::bindings::CallContext;
 use crate::bindings::conversions::ToJs;
 use crate::bindings::interface::{
-    Interface, SecurityCheckType, define_operation, perform_a_security_check, this_object,
+    Interface, SecurityCheckType, check_receiver_world, define_operation, perform_a_security_check, this_object,
 };
 use crate::bindings::services::web_bindings_ensure_web_iterator_prototype;
 
@@ -149,6 +149,8 @@ pub(crate) fn iterator_next<T: DefaultIteratorClasses>(vm: &Vm) -> ThrowCompleti
         let name = format!("{}Iterator", T::NAME);
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::NotAnObjectOfType, &[&name]);
     };
+    // NB: An iterator of another world would give this world the values of that world's target.
+    check_receiver_world(vm, object)?;
     let realm = object.shape().realm();
 
     // 6. Let index be object's index.

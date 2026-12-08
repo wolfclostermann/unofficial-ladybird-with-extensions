@@ -17,7 +17,9 @@ use libjs_rust::api::{
 };
 
 use crate::bindings::CallContext;
-use crate::bindings::interface::{Interface, SecurityCheckType, define_operation, perform_a_security_check};
+use crate::bindings::interface::{
+    Interface, SecurityCheckType, check_receiver_world, define_operation, perform_a_security_check,
+};
 use crate::bindings::promise::{NativeSteps, WebIdlPromise, create_promise};
 use crate::bindings::services::web_bindings_ensure_web_iterator_prototype;
 
@@ -218,6 +220,8 @@ fn validate_this<T: DefaultAsyncIteratorClasses>(
         // 3. Return thisValidationPromiseCapability.[[Promise]].
         return Err(reject(error.value()));
     };
+    // NB: An iterator of another world would give this world the values of that world's target.
+    check_receiver_world(vm, object).map_err(|throw| reject(throw.value()))?;
     Ok(iterator)
 }
 
