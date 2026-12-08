@@ -2,7 +2,8 @@ Harness status: OK
 
 Found 410 tests
 
-410 Pass
+409 Pass
+1 Fail
 Pass	Loading data…
 Pass	Origin parsing: <http://example	.
 org> against <http://example.org/foo/bar>
@@ -409,7 +410,7 @@ Pass	Origin parsing: <steam://x:0/a> without base
 Pass	Origin parsing: <materialized-view://x:0/a> without base
 Pass	Origin parsing: <android-app://x:0> without base
 Pass	Origin parsing: <chrome-distiller://x:0> without base
-Pass	Origin parsing: <chrome-extension://x:0> without base
+Fail	Origin parsing: <chrome-extension://x:0> without base
 Pass	Origin parsing: <chrome-native://x:0> without base
 Pass	Origin parsing: <chrome-resource://x:0> without base
 Pass	Origin parsing: <chrome-search://x:0> without base

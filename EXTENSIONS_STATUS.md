@@ -290,7 +290,9 @@ choose differently:
    by step.
 3. **Special cases inside core engine code.** Origin computation, secure-context checks, CSP, Fetch, the resource
    loader, `Document` and style cascading now all know about extensions. Upstream tends to keep such things out of
-   the core algorithms.
+   the core algorithms. `chrome-extension:` URLs having a tuple origin also changes what the imported WPT URL origin
+   tests expect for `<chrome-extension://x:0>` (`url/a-element-origin.txt`, `url/url-origin.any.txt`): their
+   expectations are rebaselined to this fork's answer, so those two subtests fail against the spec on purpose.
 4. **A large browser-process component** (`ExtensionHost`) that accepts calls from renderers and can open tabs,
    navigate them, inject script into them, and read history and bookmarks. Section 4 covers how that is contained.
 5. **No content blocking APIs.** `webRequest` events never fire and `declarativeNetRequest` is missing, so the full
