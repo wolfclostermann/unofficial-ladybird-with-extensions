@@ -50,7 +50,7 @@ pub(crate) struct LockData {
     pub(crate) client_id: Utf16String,
     #[gc(untraced)]
     pub(crate) manager_key: LockManagerKey,
-    /// The realm of the LockManager object that the lock's request came from.
+    /// The realm of the script that called LockManager.request() for the lock's request.
     pub(crate) realm: Gc<Realm>,
     #[gc(untraced)]
     pub(crate) name: Utf16String,

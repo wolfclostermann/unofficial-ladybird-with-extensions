@@ -30,7 +30,8 @@ pub(crate) struct LockRequest {
     pub(crate) client_id: Utf16String,
     #[gc(untraced)]
     pub(crate) manager_key: LockManagerKey,
-    /// The realm of the LockManager object that the request came from, which the objects for the request are made in.
+    /// The realm of the script that called LockManager.request(), which the objects for the request are made in. For a
+    /// content script it is not the realm of the LockManager object, which is the page's.
     pub(crate) realm: Gc<Realm>,
     #[gc(untraced)]
     pub(crate) name: Utf16String,
