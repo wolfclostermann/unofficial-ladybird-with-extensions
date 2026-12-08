@@ -135,12 +135,15 @@ static ErrorOr<IPC::File> open_resource_in(LoadedExtension const& extension, Web
         return Error::from_errno(EACCES);
 #endif
 
+    // Only a regular file is a resource. A renderer that got a directory's descriptor could read its entries, which a
+    // pattern such as "*" would let a web page do for any folder of the extension.
+    if (!S_ISREG(opened.st_mode))
+        return Error::from_errno(EACCES);
+
     // A file the browser unpacked has only the one name. Another name would be a hard link from somewhere else, which
     // the directory's own rules would then expose.
-    if (is_package_location(extension.location)) {
-        if (S_ISREG(opened.st_mode) && opened.st_nlink > 1)
-            return Error::from_errno(EACCES);
-    }
+    if (is_package_location(extension.location) && opened.st_nlink > 1)
+        return Error::from_errno(EACCES);
     return file;
 }
 
