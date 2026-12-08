@@ -2992,17 +2992,25 @@ void WebContentPage::request_history_operation(Web::HTML::CrossProcessId operati
     // URL its document could have.
     if (auto const* same_document = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>()) {
         auto navigable = hosted_navigable(same_document->navigable_id);
-        if (!navigable.has_value() || !document_may_have_url(*this, *navigable, same_document->document_id, same_document->target_entry.url)) {
+        if (!navigable.has_value()) {
             async_complete_history_operation(operation_id, {}, traversable().session_history().size());
             return;
         }
 
         // A document keeps its origin while its URL changes without a navigation, so the URL it reports is one of its
-        // origin: the tab's URL, history, and every part of the browser that goes by URLs believe it.
+        // origin: the tab's URL, history, and every part of the browser that goes by URLs believe it. A renderer that
+        // reports another for the active document is lying, and is killed.
+        // NB: This comes before the check below, which drops such a URL without a word. A document that is no longer
+        //     the active one may have lost a race with a navigation, so that check alone drops what it reports.
         auto const& document = navigable->active_document();
         auto const& target = same_document->target_entry.url;
-        if (!Web::HTML::may_change_url_within_document(document.origin(), document.creation_url(), navigable->active_session_history_entry()->url, target)) {
+        if (document.id() == same_document->document_id && !Web::HTML::may_change_url_within_document(document.origin(), document.creation_url(), navigable->active_session_history_entry()->url, target)) {
             client().did_misbehave("request_history_operation"sv, "a same-document navigation to a URL of another origin"sv);
+            return;
+        }
+
+        if (!document_may_have_url(*this, *navigable, same_document->document_id, target)) {
+            async_complete_history_operation(operation_id, {}, traversable().session_history().size());
             return;
         }
     }

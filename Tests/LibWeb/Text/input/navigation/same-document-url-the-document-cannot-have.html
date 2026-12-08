@@ -4,6 +4,8 @@
     // The document's process believes the document has a file: URL, and pushes an entry for a file: URL with a query,
     // which a document of that URL could have its URL rewritten to. The Hub process holds the document's real URL, so
     // it keeps the entry out of the session history.
+    // AD-HOC: This fork also kills a process that reports a same-document URL of another origin for the active document
+    //         (EXTENSIONS_STATUS.md, H6), so the iframe's process is gone before it pushes "?after".
     promiseTest(async () => {
         const remoteUrl = new URL(
             await httpTestServer().createEcho("GET", "/same-document-url-of-another-origin", {
@@ -11,6 +13,7 @@
                 headers: { "Content-Type": "text/html" },
                 body: `<!DOCTYPE html><script>
                     const ownURL = location.href;
+                    parent.postMessage("pushing", "*");
                     internals.spoofCurrentURLInThisProcess("file:///etc/hosts");
                     history.pushState(null, "", "file:///etc/hosts?planted");
                     internals.spoofCurrentURLInThisProcess(ownURL);
@@ -21,11 +24,12 @@
         );
         remoteUrl.hostname = uniqueLocalhostHostname("same-document-url-of-another-origin");
 
-        const pushed = new Promise(resolve => window.addEventListener("message", resolve, { once: true }));
+        const pushing = new Promise(resolve => window.addEventListener("message", resolve, { once: true }));
         const iframe = document.createElement("iframe");
         iframe.src = remoteUrl;
         document.body.appendChild(iframe);
-        await pushed;
+        await pushing;
+        println(`the iframe's process is killed: ${await waitForCondition(() => remoteFrameCount() === 0)}`);
 
         const iframeEntryURLs = () => {
             const history = JSON.parse(internals.dumpUIProcessSessionHistory());
@@ -38,10 +42,6 @@
             }
             return urls;
         };
-
-        // Both entries were pushed from one process, so the Hub process handles them in order.
-        while (!iframeEntryURLs().some(url => url.endsWith("?after")))
-            await new Promise(resolve => setTimeout(resolve, 10));
 
         const urls = [...new Set(iframeEntryURLs())];
         println(`file: entries: ${urls.filter(url => url.startsWith("file:")).length}`);
