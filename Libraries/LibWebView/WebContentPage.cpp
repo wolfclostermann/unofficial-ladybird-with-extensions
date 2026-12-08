@@ -403,6 +403,7 @@ bool WebContentPage::continue_navigation_population_in_selected_process(Web::HTM
 
     NonnullRefPtr history_entry = *navigation->history_entry;
     history_entry->document_state->may_display_web_ui = may_display_web_ui(navigation->initiator);
+    history_entry->document_state->extension_file_initiator = navigation->initiator;
     auto host_or_error = navigable->obtain_page_to_populate_document(history_entry, *navigation->loader(), *this);
     if (host_or_error.is_error()) {
         warnln("Unable to obtain a page to populate the navigation's document: {}", host_or_error.error());

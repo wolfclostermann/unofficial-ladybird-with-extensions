@@ -1417,7 +1417,8 @@ void CanonicalTraversable::did_receive_changing_navigable_history_job_reached_po
     auto may_read_local_file = changing_navigable->target_entry->document_state->held_local_file_content || source_page.client().may_read_local_files()
         ? NavigationLoader::MayReadLocalFile::Yes
         : NavigationLoader::MayReadLocalFile::No;
-    auto loader = NavigationLoader::create(move(request), may_read_local_file);
+    auto const& extension_file_initiator = changing_navigable->target_entry->document_state->extension_file_initiator;
+    auto loader = NavigationLoader::create(move(request), may_read_local_file, extension_file_initiator.value_or(NavigationInitiator::Traversal {}));
     changing_navigable->population = ChangingNavigable::CreatingNavigationParams { loader };
     source_page.owe_reply({ OwedReply::Kind::ChangingJob, operation_id, navigable_id });
     source_page.async_create_history_navigation_params(operation_id, loader->request(), allow_POST);

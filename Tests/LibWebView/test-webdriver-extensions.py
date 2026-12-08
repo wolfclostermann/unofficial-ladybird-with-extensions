@@ -434,6 +434,38 @@ def check_war_paths(session, web_page, war_id):
     print("PASS: a web page reads only the web-accessible files an extension's URLs name, and learns nothing of others")
 
 
+# A page that frames a file of an extension that isn't web accessible gets an error page. Moving back to that entry
+# through session history must not load the file after all: the traversal reads only what the page that made the
+# entry could.
+def check_war_history_traversal(session, web_page, war_id):
+    session.go(web_page)
+    session.run("window.frameMessages = []; addEventListener('message', event => frameMessages.push(event.data));")
+
+    def messages():
+        return session.run("return frameMessages")
+
+    # War's allowed.html is web accessible to the page, which tells that a framed page of War's can tell it it loaded.
+    session.run(ADD_FRAMES, [f"chrome-extension://{war_id}/allowed.html"])
+    session.wait_for("return frameMessages", lambda value: "allowed.html loaded" in value, "War's allowed.html")
+
+    session.run(ADD_FRAMES, [f"chrome-extension://{war_id}/secret.html"])
+    time.sleep(1)
+    assert "secret.html loaded" not in messages(), f"a web page framed War's secret.html: {messages()!r}"
+
+    length = session.run("return history.length")
+    session.run("document.querySelectorAll('iframe')[1].src = 'about:blank'")
+    session.wait_for("return history.length", lambda value: value == length + 1, "the frame's navigation")
+    session.run("history.back()")
+    time.sleep(1.5)
+    assert "secret.html loaded" not in messages(), f"history.back() loaded War's secret.html in a frame: {messages()!r}"
+    session.run("history.forward()")
+    time.sleep(0.5)
+    session.run("history.back()")
+    time.sleep(1.5)
+    assert "secret.html loaded" not in messages(), f"forward() and back() loaded War's secret.html: {messages()!r}"
+    print("PASS: moving back through session history loads no file of an extension the page could not read")
+
+
 def check_messaging(session, messages_id):
     page = f"chrome-extension://{messages_id}/frame.html"
     first = session.new_tab()
@@ -2424,7 +2456,9 @@ def main():
             check_permissions_request_needs_ui_gesture(webdriver_binary, work)
 
             with browser(webdriver_binary, work, ("war-ext",)) as session:
-                check_war_paths(session, web_page, extension_ids(session, 1)["war"])
+                war_id = extension_ids(session, 1)["war"]
+                check_war_paths(session, web_page, war_id)
+                check_war_history_traversal(session, web_page, war_id)
 
             log = work / "csp.log"
             with browser(webdriver_binary, work, ("csp-page-ext",), log=log) as session:

@@ -20,6 +20,7 @@
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/NavigationInitiator.h>
 
 namespace WebView {
 
@@ -85,6 +86,12 @@ public:
     // Whether the navigation that made the document state may make it a WebUI document, whose page talks to the browser.
     // Traversing to it again, or reloading it, keeps what that navigation could. No renderer can supply this either.
     bool may_display_web_ui { false };
+
+    // Who started the navigation that made the document state, which decides which files of an extension it may read.
+    // Traversing to it again, or reloading it, reads only what that navigation could, so that a page that framed a
+    // file it may not read does not get it by going back to the entry. Without one, as for a document state the
+    // browser restored, the traversal reads as session history does.
+    Optional<NavigationInitiator> extension_file_initiator;
 
 private:
     explicit CanonicalDocumentState(Web::HTML::CrossProcessId);
