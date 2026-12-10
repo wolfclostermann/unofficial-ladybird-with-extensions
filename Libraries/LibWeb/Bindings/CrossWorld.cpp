@@ -27,7 +27,7 @@
 
 // The wrapper of the object that a wrapper of an interface implemented in Rust wraps in the wrapper world of the realm,
 // or null if the object is no such wrapper. The Rust bindings generated for those interfaces define it.
-extern "C" JSObject* web_rust_bindings_rewrap(JSVM*, void* realm, JSObject* object);
+extern "C" JSObject* web_rust_bindings_rewrap(void* realm, JSObject* object);
 
 namespace Web::Bindings {
 
@@ -139,8 +139,7 @@ private:
 
     JS::Value platform_object(JS::Object& object)
     {
-        auto& vm = m_target_realm.vm();
-        if (auto* wrapper = web_rust_bindings_rewrap(JS::HostABI::vm_to_abi(vm), &m_target_realm, JS::HostABI::object_to_abi(&object)))
+        if (auto* wrapper = web_rust_bindings_rewrap(&m_target_realm, JS::HostABI::object_to_abi(&object)))
             return JS::HostABI::object_from_abi(wrapper);
 
         auto* wrappable = wrappable_impl_from(&object);
@@ -223,7 +222,6 @@ private:
     // deserialized into the target realm. What can't be cloned becomes null.
     JS::Value structured_clone(JS::Object& object)
     {
-        auto& vm = m_target_realm.vm();
         auto& source_realm = object.shape().realm();
         Optional<HTML::SerializedTransferRecord> record;
         {

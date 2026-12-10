@@ -3804,18 +3804,17 @@ def write_rust_rewrap_for_cpp(out: TextIO, context: GenerationContext) -> None:
 ///
 /// # Safety
 ///
-/// The pointers must be the VM, a live realm and a live object.
+/// The pointers must be a live realm and a live object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_rust_bindings_rewrap(
-    vm: *mut core::ffi::c_void,
     realm: *mut core::ffi::c_void,
     object: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
     use crate::bindings::CallContext;
     use crate::bindings::interface::entry_point_arguments;
 
-    // SAFETY: The caller passes the VM, a live realm and a live object.
-    let (vm, realm, object) = unsafe { entry_point_arguments(vm, realm, object) };
+    // SAFETY: The caller passes a live realm and a live object.
+    let (vm, realm, object) = unsafe { entry_point_arguments(realm, object) };
     let cx = CallContext::new(vm, realm);
     wrapper_of_rust_interface_object_in_realm(&cx, object)
         .map_or(core::ptr::null_mut(), |wrapper| wrapper.as_ptr().cast())
