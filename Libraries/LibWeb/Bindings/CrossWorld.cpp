@@ -30,6 +30,11 @@
 extern "C" JSObject* web_rust_bindings_rewrap(void* realm, JSObject* object);
 extern "C" void web_bindings_react_to_pending_promise_without_handling(void* promise, JSValue on_fulfilled, JSValue on_rejected);
 
+// StructuredSerializeForStorage in the current realm, and StructuredDeserialize of the bytes of its record in the realm,
+// which Libraries/LibWeb/Bindings/Rust/src/html/structured_serialize/exports.rs defines.
+extern "C" JSCompletion web_rust_structured_serialize_for_storage(JSValue, Web::HTML::StorageSerializationRecord*);
+extern "C" JSCompletion web_rust_structured_deserialize_for_storage(void* target_realm, ReadonlyBytes);
+
 namespace Web::Bindings {
 
 bool realms_share_values(JS::Realm const& first, JS::Realm const& second)
@@ -236,27 +241,23 @@ private:
 
     // Any other object is structured cloned: serialized in its own realm, so that what runs is its own world's, and
     // deserialized into the target realm. What can't be cloned becomes null.
+    // NB: The clone is one for storage, which refuses a SharedArrayBuffer, a shared WebAssembly.Memory and a
+    //     WebAssembly.Module: a clone of one would share its memory or its compiled code with the other world.
     JS::Value structured_clone(JS::Object& object)
     {
         auto& source_realm = object.shape().realm();
-        Optional<HTML::SerializedTransferRecord> record;
+        HTML::StorageSerializationRecord record;
         {
             HTML::TemporaryExecutionContext execution_context { source_realm };
-            auto serialized = HTML::structured_serialize_with_transfer(source_realm, &object, {});
-            if (serialized.is_error()) {
-                // NB: What the serialization threw stays pending until it is discarded.
-                WebIDL::discard_exception(serialized.exception());
+            auto serialized = JS::HostABI::completion_from_abi<JS::Value>(web_rust_structured_serialize_for_storage(JS::HostABI::value_to_abi(JS::Value(&object)), &record));
+            if (serialized.is_error())
                 return JS::js_null();
-            }
-            record = serialized.release_value();
         }
         HTML::TemporaryExecutionContext execution_context { m_target_realm };
-        auto deserialized = HTML::structured_deserialize_with_transfer(*record, m_target_realm);
-        if (deserialized.is_error()) {
-            WebIDL::discard_exception(deserialized.exception());
+        auto deserialized = JS::HostABI::completion_from_abi<JS::Value>(web_rust_structured_deserialize_for_storage(&m_target_realm, record.data.bytes()));
+        if (deserialized.is_error())
             return JS::js_null();
-        }
-        return deserialized.value().deserialized;
+        return deserialized.release_value();
     }
 
     JS::Realm& m_target_realm;

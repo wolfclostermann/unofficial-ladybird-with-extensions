@@ -3758,12 +3758,20 @@ def write_rust_wrap_for_cpp(out: TextIO, context: GenerationContext, usage: Defi
 
 def write_rust_wrapper_in_realm(out: TextIO, context: GenerationContext) -> None:
     """Writes the function that finds the wrapper in the wrapper world of a realm of the object that a wrapper of an
-    interface implemented in Rust wraps, for the values that an object keeps once for every world."""
+    interface implemented in Rust wraps, for the values that an object keeps once for every world.
+
+    The objects of the WebAssembly namespace have none: script of another world would share the memory of a
+    WebAssembly.Memory, the compiled code of a WebAssembly.Module, and the functions and values of the world that made
+    an instance, a table, a global, a tag or an exception. Such an object becomes what a structured clone for storage
+    makes of it, which is null."""
     interfaces = sorted(
         (
             interface
             for interface in context.interfaces.values()
-            if is_implemented_in_rust(interface) and not interface.is_namespace and not interface.is_callback_interface
+            if is_implemented_in_rust(interface)
+            and not interface.is_namespace
+            and not interface.is_callback_interface
+            and interface.extended_attributes.get("LegacyNamespace") != "WebAssembly"
         ),
         key=lambda interface: interface.name,
     )

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    test(() => {
+        const evaluate = source => internals.evaluateInIsolatedWorld(1, source);
+        const moduleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+        println(`the page is cross-origin isolated: ${self.crossOriginIsolated}`);
+
+        // The page hands an isolated world a SharedArrayBuffer and a WebAssembly.Module through an event's detail.
+        evaluate(`document.addEventListener("hand-over", event => {
+            const { buffer, module } = event.detail;
+            globalThis.__bufferIsShared = buffer instanceof SharedArrayBuffer;
+            if (globalThis.__bufferIsShared)
+                new Uint8Array(buffer)[0] = 42;
+            globalThis.__moduleCrossed = module instanceof WebAssembly.Module;
+        }, { once: true })`);
+        const buffer = new SharedArrayBuffer(8);
+        document.dispatchEvent(new CustomEvent("hand-over", { detail: { buffer, module: new WebAssembly.Module(moduleBytes) } }));
+        println(`the isolated world gets a SharedArrayBuffer from the page's detail: ${evaluate("__bufferIsShared")}`);
+        println(`the isolated world writes to the page's memory: ${new Uint8Array(buffer)[0] === 42}`);
+        println(`the isolated world gets a WebAssembly.Module from the page's detail: ${evaluate("__moduleCrossed")}`);
+
+        // The page hands an isolated world a shared WebAssembly.Memory.
+        evaluate(`document.addEventListener("hand-over-memory", event => {
+            const memory = event.detail;
+            globalThis.__memoryCrossed = memory instanceof WebAssembly.Memory;
+            if (globalThis.__memoryCrossed)
+                new Uint8Array(memory.buffer)[0] = 42;
+        }, { once: true })`);
+        const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        document.dispatchEvent(new CustomEvent("hand-over-memory", { detail: memory }));
+        println(`the isolated world gets the page's WebAssembly.Memory: ${evaluate("__memoryCrossed")}`);
+        println(`the isolated world writes to the page's memory: ${new Uint8Array(memory.buffer)[0] === 42}`);
+
+        // An isolated world hands the page a SharedArrayBuffer and a WebAssembly.Module.
+        internals.passValueFromIsolatedWorld(1, "globalThis.__isoBuffer = new SharedArrayBuffer(8)", "isoBuffer");
+        if (isoBuffer instanceof SharedArrayBuffer)
+            new Uint8Array(isoBuffer)[0] = 7;
+        println(`the page gets the isolated world's SharedArrayBuffer: ${isoBuffer instanceof SharedArrayBuffer}`);
+        println(`the page writes to the isolated world's memory: ${evaluate("new Uint8Array(__isoBuffer)[0] === 7")}`);
+        internals.passValueFromIsolatedWorld(1, `new WebAssembly.Module(new Uint8Array([${moduleBytes}]))`, "isoModule");
+        println(`the page gets the isolated world's WebAssembly.Module: ${isoModule instanceof WebAssembly.Module}`);
+
+        // A stored value that every world reads, as the detail of a performance mark.
+        const markBuffer = new SharedArrayBuffer(8);
+        const mark = performance.mark("shared", { detail: { buffer: markBuffer, module: new WebAssembly.Module(moduleBytes) } });
+        const pageBuffer = mark.detail.buffer;
+        evaluate(`{
+            const detail = performance.getEntriesByName("shared")[0].detail;
+            globalThis.__markBufferIsShared = detail !== null && detail.buffer instanceof SharedArrayBuffer;
+            if (globalThis.__markBufferIsShared)
+                new Uint8Array(detail.buffer)[0] = 9;
+            globalThis.__markModuleCrossed = detail !== null && detail.module instanceof WebAssembly.Module;
+        }`);
+        println(`the isolated world gets a SharedArrayBuffer from the mark's detail: ${evaluate("__markBufferIsShared")}`);
+        println(`the isolated world writes to the page's memory: ${new Uint8Array(pageBuffer)[0] === 9}`);
+        println(`the isolated world gets a WebAssembly.Module from the mark's detail: ${evaluate("__markModuleCrossed")}`);
+        performance.mark("module", { detail: new WebAssembly.Module(moduleBytes) });
+        println(`the isolated world gets a WebAssembly.Module that is the mark's detail: ${evaluate('performance.getEntriesByName("module")[0].detail instanceof WebAssembly.Module')}`);
+    });
+</script>

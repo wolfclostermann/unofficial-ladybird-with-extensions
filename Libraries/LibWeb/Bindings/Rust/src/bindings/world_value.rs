@@ -27,8 +27,7 @@ use crate::bindings::interface::with_temporary_execution_context;
 use crate::bindings::promise::{WebIdlPromise, create_promise, promise_object, reject_promise};
 use crate::bindings::realm_data::{realm_data, wrapper_world_if_set_up};
 use crate::bindings::wrapper::wrap_wrappable_in_realm;
-use crate::html::structured_serialize::transfer_record::TransferRecord;
-use crate::html::structured_serialize::{structured_deserialize_with_transfer, structured_serialize_with_transfer};
+use crate::html::structured_serialize::{structured_deserialize_for_storage, structured_serialize_for_storage};
 
 #[cfg(web_idl_bindings)]
 use crate::bindings::generated::wrapper_of_rust_interface_object_in_realm;
@@ -99,10 +98,11 @@ pub(crate) fn value_for_world_of_call(cx: &CallContext, value: Value) -> Value {
     if let Some(clone) = clones.weak_map_get(value.as_cell()) {
         return clone;
     }
-    let clone = structured_serialize_with_transfer(cx, value, &[]).map_or(Value::NULL, |serialized| {
-        let deserialized = structured_deserialize_with_transfer(cx, serialized);
-        TransferRecord::discard(serialized);
-        deserialized.map_or(Value::NULL, |record| record.deserialized)
+    // NB: The clone is one for storage, which refuses a SharedArrayBuffer, a shared WebAssembly.Memory and a
+    //     WebAssembly.Module: a clone of one would share its memory or its compiled code with the other world. This is
+    //     the clone that the cross-world gate makes too (see Libraries/LibWeb/Bindings/CrossWorld.cpp).
+    let clone = structured_serialize_for_storage(cx, value).map_or(Value::NULL, |serialized| {
+        structured_deserialize_for_storage(cx, &serialized).unwrap_or(Value::NULL)
     });
     // NB: Serializing the value runs the getters of its objects, which may have read the same value through here.
     if let Some(clone) = clones.weak_map_get(value.as_cell()) {
