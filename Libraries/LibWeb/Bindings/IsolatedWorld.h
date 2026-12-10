@@ -27,4 +27,9 @@ WEB_API GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window&, String log
 // main one, so the checks of values that cross worlds have nothing to do.
 WEB_API bool isolated_worlds_exist();
 
+// Records that an isolated world exists. WrapperWorld's constructor calls this for every one, so that the checks of
+// values that cross worlds also cover the worlds made without create_isolated_world_realm(), such as the test worlds of
+// internals.evaluateInWorld().
+void note_that_an_isolated_world_exists();
+
 }

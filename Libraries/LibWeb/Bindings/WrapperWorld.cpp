@@ -7,6 +7,7 @@
 #include <LibGC/Heap.h>
 #include <LibGC/WeakInlines.h>
 #include <LibWeb/Bindings/HostDefined.h>
+#include <LibWeb/Bindings/IsolatedWorld.h>
 #include <LibWeb/Bindings/PlatformObject.h>
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
@@ -20,6 +21,8 @@ WrapperWorld::WrapperWorld(Type type, String logical_id)
     , m_logical_id(move(logical_id))
 {
     VERIFY(m_type == Type::Extension || m_logical_id.is_empty());
+    if (m_type == Type::Extension)
+        note_that_an_isolated_world_exists();
 }
 
 WrapperWorld::~WrapperWorld() = default;

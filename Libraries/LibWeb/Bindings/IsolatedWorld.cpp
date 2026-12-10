@@ -27,6 +27,11 @@ bool isolated_worlds_exist()
     return s_isolated_worlds_exist;
 }
 
+void note_that_an_isolated_world_exists()
+{
+    s_isolated_worlds_exist = true;
+}
+
 GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window& window, String logical_id)
 {
     VERIFY(!logical_id.is_empty());
@@ -40,7 +45,6 @@ GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window& window, String logi
     auto& realm = *execution_context->realm();
     realm.set_host_defined(vm.heap().allocate<HostDefined>(*wrapper_world, principal_realm));
     cache_global_object_wrapper(realm);
-    s_isolated_worlds_exist = true;
 
     // The members of Window are defined on its wrapper once the realm has its intrinsics, as for the realm of the page.
     MUST(initialize_window_web_interfaces(window, realm));
