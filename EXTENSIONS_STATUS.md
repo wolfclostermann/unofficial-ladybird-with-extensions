@@ -351,6 +351,8 @@ Each of these is one piece of code that every caller goes through, so that a new
   mode (M5). Every WebUI message is declared `NotNeeded`/`Needed`/`Consumed` (`WebUIActivation.h`, M20).
   `permissions.request` is checked against it in the UI process (M65). A press opens at most one link tab and only
   while it gives activation (M75, M76); a page's script opens link tabs in the foreground (M77).
+  Upstream tests that change settings from the page's script send the message from a WebDriver click instead
+  (`test-webdriver-settings-save-failure.py`, adapted in the 2026.50.1 merge).
 - **One match-pattern type and one injection gate** (`LibWebCommon/Extensions/MatchPattern.h`,
   `InjectionPolicy.h`, M7–M9, M23, M24, M60, M61). Content scripts, `scripting`, host access and `activeTab` go
   through `ExtensionAccess` (`LibWebView/Extensions.h`) and `content_script_matches()`/`is_restricted_for_injection()`
@@ -424,6 +426,9 @@ Each of these is one piece of code that every caller goes through, so that a new
   refused (D4, D6).
 - MV2 manifest policies lose unsafe sources with a warning rather than loading as written (D12).
 - A renderer that reports an impossible history URL, or sends extension IPC it could not honestly send, is killed.
+- Values that cross between a page and an isolated world are cloned as for storage: a `SharedArrayBuffer`, a shared
+  `WebAssembly.Memory` and a `WebAssembly.Module` become null, as does every object of the `WebAssembly` namespace,
+  even in a cross-origin isolated page.
 
 ### 4.4 Known gaps and accepted risks
 
