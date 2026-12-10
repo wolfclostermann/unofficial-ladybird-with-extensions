@@ -1263,7 +1263,7 @@ void ViewImplementation::reload(BypassCache bypass_cache)
         auto const& warning = *m_certificate_warning;
         if (!settings.config_variable_as_bool(ConfigVariableID::OfferToTrustSelfSignedCertificates)
             || (!Requests::is_only_self_signed(warning.certificate.errors) && !settings.config_variable_as_bool(ConfigVariableID::OfferToTrustInvalidCertificates))) {
-            load(traversable().prepare_navigation(warning.url, {}, Web::Bindings::NavigationHistoryBehavior::Replace));
+            load(traversable().prepare_navigation(warning.url, {}, Web::Bindings::NavigationHistoryBehavior::Replace), NavigationInitiator::BrowserUI {});
             return;
         }
     }
@@ -1271,7 +1271,7 @@ void ViewImplementation::reload(BypassCache bypass_cache)
     if (auto id = exchange(m_error_document_to_retry_after_certificate_settings_change, {}); id.has_value()) {
         auto const& entry = traversable().session_history().current_entry();
         if (entry.document_state->id == *id && !entry.document_state->resource.has<Web::HTML::POSTResource>()) {
-            load(traversable().prepare_navigation(entry.url, {}, Web::Bindings::NavigationHistoryBehavior::Replace));
+            load(traversable().prepare_navigation(entry.url, {}, Web::Bindings::NavigationHistoryBehavior::Replace), NavigationInitiator::BrowserUI {});
             return;
         }
     }
