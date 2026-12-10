@@ -223,7 +223,8 @@ All fixed. `TODO.md` is the live checklist.
 - `commands`: shortcuts work only while a tab's page has the keyboard focus (they are caught in the browser process
   before the page sees the key), not in the address bar or an extension's popup. `global` commands are not supported.
   A shortcut may hide one of Ladybird's own that isn't reserved (reserved ones, such as new tab, always win).
-- `declarativeNetRequest` / `webRequest`: needed by any ad blocker. Out of scope: ad blocking isn't planned.
+- `declarativeNetRequest` / `webRequest`: needed by any ad blocker. Planned for uBlock Origin (uBO Lite first) after
+  the 2026.50 merge; see `TODO.md`, "uBlock Origin".
 - Manifest V3 service workers run as background pages, as in Firefox: `importScripts()` works in a classic one and
   `import` in a module one, but they have a `document`, and no `self.registration`, `clients` or `install`/`activate`
   events. They do stop while idle and start again for their events (see "Background pages that stop while idle").
