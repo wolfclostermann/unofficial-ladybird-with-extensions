@@ -5,7 +5,7 @@ CacheStorage.open(): true
 Clipboard.readText(): true
 CookieStore.get(): true
 CredentialsContainer.get(): true
-CustomElementRegistry.whenDefined(): true
+CustomElementRegistry.whenDefined(): no customElements in the world
 Document.exitFullscreen(): true
 Document.exitPictureInPicture(): true
 Element.requestFullscreen(): true

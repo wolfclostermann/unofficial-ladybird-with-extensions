@@ -70,7 +70,10 @@
         })`);
         window.addEventListener("unhandledrejection", event => event.preventDefault(), { once: true });
         Promise.reject({ list: [1] });
-        println(await rejectionCheck);
+        // NB: In the fork, the unhandledrejection event of a promise reaches only the listeners of the promise's world,
+        //     so script of the world does not get the main world's event at all.
+        const notFired = new Promise(resolve => setTimeout(() => resolve("PromiseRejectionEvent of the main world: not fired in the world"), 100));
+        println(await Promise.race([rejectionCheck, notFired]));
 
         println("FontFaceSet.ready of the main world: " + (document.fonts.ready instanceof Promise) + ", same promise: " + (document.fonts.ready === document.fonts.ready));
         println("Animation.finished of the main world: " + (animation.finished instanceof Promise) + ", same promise: " + (animation.finished === animation.finished));

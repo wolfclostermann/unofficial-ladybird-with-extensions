@@ -18,7 +18,11 @@
             check("Clipboard.readText()", () => navigator.clipboard.readText());
             check("CookieStore.get()", () => cookieStore.get("world"));
             check("CredentialsContainer.get()", () => navigator.credentials.get({}));
-            check("CustomElementRegistry.whenDefined()", () => customElements.whenDefined("world-element"));
+            // NB: The fork's isolated worlds have no customElements, as in Blink.
+            if (customElements === null)
+                lines.push("CustomElementRegistry.whenDefined(): no customElements in the world");
+            else
+                check("CustomElementRegistry.whenDefined()", () => customElements.whenDefined("world-element"));
             check("Document.exitFullscreen()", () => document.exitFullscreen());
             check("Document.exitPictureInPicture()", () => document.exitPictureInPicture());
             check("Element.requestFullscreen()", () => document.body.requestFullscreen());
