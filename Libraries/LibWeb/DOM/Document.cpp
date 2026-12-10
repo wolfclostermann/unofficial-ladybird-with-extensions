@@ -5230,7 +5230,7 @@ void Document::update_readiness(HTML::DocumentReadyState readiness_value)
     if (readiness_value == HTML::DocumentReadyState::Interactive) {
         Extensions::run_content_scripts(*this, Extensions::RunAt::DocumentEnd);
     } else if (readiness_value == HTML::DocumentReadyState::Complete && Extensions::has_extensions()) {
-        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, relevant_global_object(*this), GC::create_function(heap(), GC::captures(GC::Ref { *this }), [](auto& document) {
+        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(*this), GC::create_function(heap(), GC::captures(GC::Ref { *this }), [](auto& document) {
             Extensions::run_content_scripts(*document, Extensions::RunAt::DocumentIdle);
         }));
     }

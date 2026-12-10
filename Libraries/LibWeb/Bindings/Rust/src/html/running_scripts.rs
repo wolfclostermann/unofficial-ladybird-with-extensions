@@ -192,6 +192,14 @@ pub extern "C" fn web_html_run_a_classic_script_with_lexical_environment_overrid
     ))
 }
 
+/// run_a_classic_script(), for C++: runs the HTML::ClassicScript with rethrow errors set to true, as importScripts()
+/// does, and returns its evaluation status.
+#[unsafe(no_mangle)]
+pub extern "C" fn web_html_run_a_classic_script_rethrowing_errors(script: NonNull<c_void>) -> JSCompletion {
+    let vm = Vm::of_this_thread();
+    completion_into_abi(run_a_classic_script(vm, script, true, None))
+}
+
 // https://html.spec.whatwg.org/multipage/webappapis.html#run-a-module-script
 fn run_a_module_script(vm: &Vm, script: NonNull<c_void>, prevent_error_reporting: bool) -> WebIdlPromise {
     // 1. Let settings be the settings object of script.

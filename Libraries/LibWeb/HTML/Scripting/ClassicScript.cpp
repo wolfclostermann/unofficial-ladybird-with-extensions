@@ -17,6 +17,7 @@ extern "C" {
 bool web_html_run_a_classic_script(ClassicScript&);
 bool web_html_run_a_classic_script_for_string_result(ClassicScript&, FlatPtr* result);
 JSCompletion web_html_run_a_classic_script_with_lexical_environment_override(ClassicScript&, JS::Environment&);
+JSCompletion web_html_run_a_classic_script_rethrowing_errors(ClassicScript&);
 
 // Defined in Libraries/LibWeb/Bindings/Rust/src/html/scripts.rs.
 void web_html_create_classic_script_record(ClassicScript&, EnvironmentSettingsObject&, FlatPtr display_filename, FlatPtr source, size_t source_line_number, bool is_inline_source);
@@ -89,6 +90,11 @@ Optional<Utf16String> ClassicScript::run_for_string_result()
 JS::Completion ClassicScript::run_with_lexical_environment_override(JS::Environment& lexical_environment_override)
 {
     return JS::HostABI::completion_from_abi<JS::Value>(web_html_run_a_classic_script_with_lexical_environment_override(*this, lexical_environment_override));
+}
+
+JS::Completion ClassicScript::run_rethrowing_errors()
+{
+    return JS::HostABI::completion_from_abi<JS::Value>(web_html_run_a_classic_script_rethrowing_errors(*this));
 }
 
 ClassicScript::ClassicScript(URL::URL base_url, ByteString filename, EnvironmentSettingsObject& settings)

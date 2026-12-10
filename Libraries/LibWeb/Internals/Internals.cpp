@@ -31,6 +31,7 @@
 #include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
 #include <LibJS/Runtime/Date.h>
 #include <LibJS/Runtime/VM.h>
+#include <LibJS/Script.h>
 #include <LibJS/ScriptCompilation.h>
 #include <LibJS/SourceCode.h>
 #include <LibMedia/Demuxer.h>
@@ -448,9 +449,7 @@ JS::ThrowCompletionOr<JS::Value> Internals::run_in_isolated_world(JS::Realm& rea
     auto& settings = window().associated_document().relevant_settings_object();
 
     auto filename = MUST(String::formatted("internals-test-world-{}.js", world_id));
-    auto source_code = JS::SourceCode::create(Utf16String::from_utf8(filename), source);
-    auto parsed = JS::ParsedProgram::parse(source, JS::ProgramType::Script, 1);
-    auto script = JS::create_script(move(parsed), move(source_code), realm, filename, nullptr);
+    auto script = JS::Script::parse(source.utf16_view(), realm, filename);
     if (script.is_error()) {
         HTML::TemporaryExecutionContext execution_context { realm };
         return vm.throw_completion<JS::SyntaxError>(script.error().first().to_utf16_string());
@@ -1705,7 +1704,7 @@ GC::Ref<WebIDL::Promise> Internals::send_extension_ipc_for_testing(Utf16String c
     auto parsed_fields = JsonParser::parse(fields_json.to_well_formed_utf8());
     if (parsed_fields.is_error() || !parsed_fields.value().is_object()) {
         auto promise = WebIDL::create_promise(realm);
-        WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(vm(), "The fields must be a JSON object"_utf16));
+        WebIDL::reject_promise(promise, "The fields must be a JSON object"_utf16);
         return promise;
     }
     auto const& fields = parsed_fields.value().as_object();
@@ -1722,24 +1721,24 @@ GC::Ref<WebIDL::Promise> Internals::send_extension_ipc_for_testing(Utf16String c
         else
             dispatch_id = fields.get_integer<u64>("dispatch_id"sv);
         if (!dispatch_id.has_value()) {
-            WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(vm(), "A dispatch_id is needed"_utf16));
+            WebIDL::reject_promise(promise, "A dispatch_id is needed"_utf16);
             return promise;
         }
         page().client().page_did_finish_extension_event_for_testing(*dispatch_id, fields.get_bool("has_response"sv).value_or(true), fields.get_string("response"sv).value_or({}));
     } else if (message == u"finalize_same_document"sv) {
         auto url = URL::Parser::basic_parse(fields.get_string("url"sv).value_or({}));
         if (!url.has_value()) {
-            WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(vm(), "A valid url is needed"_utf16));
+            WebIDL::reject_promise(promise, "A valid url is needed"_utf16);
             return promise;
         }
         page().set_same_document_url_override_for_testing(url.release_value());
         if (fields.get_bool("as_next_populated_document"sv).value_or(false))
             page().report_populated_document_for_next_same_document_navigation_for_testing();
     } else {
-        WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(vm(), Utf16String::formatted("Unknown extension IPC message: '{}'", message)));
+        WebIDL::reject_promise(promise, Utf16String::formatted("Unknown extension IPC message: '{}'", message));
         return promise;
     }
-    WebIDL::resolve_promise(realm, promise, JS::js_undefined());
+    WebIDL::resolve_promise(promise);
     return promise;
 }
 
@@ -4508,7 +4507,7 @@ GC::Ref<WebIDL::Promise> Internals::activate_extension_context_menu_item(Utf16St
     auto promise = WebIDL::create_promise_for(window());
     page().request_extension_context_menu_action_for_testing(title.to_utf8(), GC::create_function(heap(), GC::captures(realm, promise), [](auto& realm, auto& promise, String menu) {
         HTML::TemporaryExecutionContext execution_context { realm };
-        WebIDL::resolve_promise(realm, promise, JS::PrimitiveString::create(realm.vm(), Utf16String::from_utf8(menu)));
+        WebIDL::resolve_promise(promise, Utf16String::from_utf8(menu));
     }));
     return promise;
 }

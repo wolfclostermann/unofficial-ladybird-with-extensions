@@ -40,6 +40,10 @@ public:
     //        the Rust bindings.
     JS::Completion run_with_lexical_environment_override(JS::Environment&);
 
+    // AD-HOC: Runs the script with rethrow errors set to true, and returns its evaluation status. The extension pages'
+    //         importScripts() runs the scripts it loads so, as a worker's does.
+    JS::Completion run_rethrowing_errors();
+
     MutedErrors muted_errors() const { return m_muted_errors; }
 
 private:
