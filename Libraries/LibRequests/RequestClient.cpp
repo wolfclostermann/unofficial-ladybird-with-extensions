@@ -200,13 +200,6 @@ static bool is_unknown_request_id(u64 request_id, u64 next_request_id)
     return request_id >= next_request_id;
 }
 
-// NB: RequestServer may send a message for a request that this client already let go of, as when it stops a request
-//     while the message is on its way. Only an ID that this client never gave out is worth a warning.
-static bool is_unknown_request_id(u64 request_id, u64 next_request_id)
-{
-    return request_id >= next_request_id;
-}
-
 void RequestClient::request_started(u64 request_id, IPC::File response_file)
 {
     auto request = m_requests.get(request_id);
