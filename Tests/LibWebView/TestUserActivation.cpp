@@ -104,7 +104,7 @@ public:
     static NonnullOwnPtr<TabRecordingWebView> create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size)
     {
         auto view = adopt_own(*new TabRecordingWebView(move(theme), window_size));
-        view->initialize_tab(Web::HTML::VisibilityState::Visible);
+        MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
         return view;
     }
 
