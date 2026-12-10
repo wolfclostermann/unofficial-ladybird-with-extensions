@@ -182,19 +182,6 @@ impl FfiRecordDemand {
     }
 }
 
-impl FfiRecordDemand {
-    const ALL: [Self; 3] = [
-        Self::ElementRead,
-        Self::ElementReadWithoutInlineStyle,
-        Self::ElementReadAgainstParent,
-    ];
-
-    /// The demand numbered `raw`, as the host passes it.
-    pub(crate) fn from_raw(raw: u32) -> Option<Self> {
-        Self::ALL.into_iter().find(|&value| value as u32 == raw)
-    }
-}
-
 /// What a read of one of an element's pseudo-elements the host makes before the next style update
 /// asks of the engine, as `FfiRecordDemand` does of an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
