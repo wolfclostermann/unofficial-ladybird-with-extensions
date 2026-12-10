@@ -9,6 +9,7 @@ import json
 import runpy
 import subprocess
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -57,22 +58,9 @@ def run_test(webdriver_binary):
                     },
                 )
 
+            # NB: This fork takes a setting from the settings page only with the user's input, so a click sends it.
             def change(name, data):
-                return command(
-                    "execute/async",
-                    {
-                        "script": """
-                        const [name, data, done] = arguments;
-                        document.addEventListener('WebUIMessage', function listener(event) {
-                            if (event.detail.name !== 'loadSettings') return;
-                            document.removeEventListener('WebUIMessage', listener);
-                            done(event.detail.data);
-                        });
-                        ladybird.sendMessage(name, data);
-                    """,
-                        "args": [name, data],
-                    },
-                )
+                return helpers["send_web_ui_messages_with_click"](port, session, [[name, data]], "loadSettings")
 
             def note_shown():
                 return script(
@@ -107,27 +95,37 @@ def run_test(webdriver_binary):
 
             settings_path.rmdir()
             command("url", {"url": "about:welcome"})
-            result = command(
+            command(
                 "execute/async",
                 {
                     "script": """
                     const done = arguments[0];
-                    document.addEventListener('WebUIMessage', event => {
-                        const name = event.detail.name;
-                        if (name === 'firstRunCompleted' || name === 'firstRunError') done(name);
-                    });
                     const options = document.querySelector('#setup-options');
-                    if (!options.disabled) return ladybird.sendMessage('completeFirstRun');
+                    if (!options.disabled) return done();
                     const observer = new MutationObserver(() => {
                         if (options.disabled) return;
                         observer.disconnect();
-                        ladybird.sendMessage('completeFirstRun');
+                        done();
                     });
                     observer.observe(options, {attributes: true, attributeFilter: ['disabled']});
                 """,
                     "args": [],
                 },
             )
+            # NB: As above, the first-run setup is completed with a click. The page then leaves for the new tab page, or
+            #     stays to show the error.
+            helpers["click_to_run"](port, session, "ladybird.sendMessage('completeFirstRun');")
+            result = None
+            deadline = time.monotonic() + 10
+            while result is None and time.monotonic() < deadline:
+                status, payload, raw = helpers["request"](port, "GET", f"/session/{session}/url")
+                assert status == 200, raw
+                if not payload["value"].startswith("about:welcome"):
+                    result = "firstRunCompleted"
+                elif script("return document.querySelector('#save-status')?.textContent ?? '';"):
+                    result = "firstRunError"
+                else:
+                    time.sleep(0.05)
             assert result == "firstRunCompleted", result
             open_settings()
             assert not note_shown(), "The warning stayed after the first-run setup saved the settings"
