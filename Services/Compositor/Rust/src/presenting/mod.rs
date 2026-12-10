@@ -20,7 +20,7 @@ use crate::frame_inputs::FrameInputs;
 use crate::host::{ContextTimer, Host, PendingFrame};
 use crate::raster_host::{PaintingResources, RasterHost, SurfaceBlend, SurfaceSampling};
 use crate::remote_layers::ShowingLayer;
-use crate::surfaces::painting_surface::PaintingSurface;
+use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
 use crate::surfaces::presentable_surface::PresentableSurface;
 use crate::window_server::{FrameSublayer, PlannedSublayer, WindowServer, sublayers_for_frame};
 use damage::{FrameDamage, PaintedFrame, StoreDamage};
@@ -29,15 +29,16 @@ use layers::ContextLayers;
 use libcompositing_rust::display_list::commands::CompositorContextId;
 use libcompositing_rust::display_list::layers::SpaceToFrame;
 use libcompositing_rust::display_list::replay::{
-    CompositedContexts, CompositingInsideEffects, NoCompositedContexts, ReplayFrame, ReplaySelection,
-    ResolvedCompositedContext, composite_inside_effects, replay_display_list,
+    CompositedContexts, CompositedInto, CompositingInsideEffects, NoCompositedContexts, ReplayCanvas, ReplayFrame,
+    ReplaySelection, ResolvedCompositedContext, composite_inside_effects, replay_display_list,
 };
 use libcompositing_rust::host::FfiRasterPainter;
 use libcompositing_rust::ipc_types::Compositing_CompositorLayersDescription as CompositorLayersDescription;
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::time::{Duration, MonotonicTime};
 use libgfx_rust::{
-    AffineTransform, Color, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect, IntSize, enclosing_int_rect,
+    AffineTransform, Color, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntPoint, IntRect, IntSize,
+    enclosing_int_rect,
 };
 use pacing::PacedTickRequest;
 use std::rc::Rc;
@@ -123,13 +124,6 @@ pub(crate) fn rect_of_raster_shown_through(
     }
 }
 
-/// Whether screenshots paint through the layers and tiles that frames are presented from, so that tests that compare
-/// screenshots check that path.
-fn screenshots_paint_from_layers() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("LADYBIRD_SCREENSHOTS_FROM_LAYERS").is_some_and(|value| !value.is_empty()))
-}
-
 /// The state of a context that painting a frame through its layers reads and changes, besides the frame itself.
 struct LayeredPaintState {
     layers: ContextLayers,
@@ -138,13 +132,19 @@ struct LayeredPaintState {
     viewport_size: IntSize,
     shown_in_remote_layer: bool,
     backing_stores: BackingStores,
+    raster_scale: FloatSize,
+    raster_translation: FloatPoint,
+    raster_region: Option<IntRect>,
 }
 
 impl LayeredPaintState {
     /// The state of a first frame of the screenshot's size that the window server and the presentation do not show:
-    /// no layers, tiles or frame from before, and no overlay of the layers. Without published stores, the frame draws
-    /// no LCD text, as a replay of the list into a screenshot does not.
-    fn of_screenshot(target_size: IntSize) -> Self {
+    /// no layers, tiles or frame from before, no overlay of the layers, and a raster at the screenshot's own scale,
+    /// whatever scale the parent draws the context at. Without published stores, the frame draws no LCD text.
+    /// The target's top left corner is at `origin`, in device pixels from the viewport's: the raster holds the part of
+    /// the context's pixels at `origin` with the target's size, and the translation moves that part's corner to the
+    /// target's.
+    fn of_screenshot(target_size: IntSize, origin: IntPoint) -> Self {
         Self {
             layers: ContextLayers::default(),
             painted_frame: None,
@@ -152,6 +152,15 @@ impl LayeredPaintState {
             viewport_size: target_size,
             shown_in_remote_layer: false,
             backing_stores: BackingStores::default(),
+            raster_scale: FloatSize {
+                width: 1.0,
+                height: 1.0,
+            },
+            raster_translation: FloatPoint {
+                x: -(origin.x as f32),
+                y: -(origin.y as f32),
+            },
+            raster_region: Some(IntRect::new(origin.x, origin.y, target_size.width, target_size.height)),
         }
     }
 }
@@ -254,6 +263,8 @@ pub struct ContextPresenting {
     pub presents_to_client: bool,
     pub display_id: Option<u64>,
     pub display_refresh_rate: f64,
+    /// None on a display that never shows high dynamic range.
+    pub display_high_dynamic_range_headroom: Option<f32>,
     /// Whether the presentation shows this context's frames from CPU memory for now, as when the UI paints it itself.
     pub presents_from_cpu_memory: bool,
     pub scales_frames_to_fit: bool,
@@ -292,7 +303,8 @@ pub struct ContextPresenting {
     raster_scale: FloatSize,
     raster_translation: FloatPoint,
     /// Where the viewport is too large to raster whole at the scale the parent draws it at, the part of it the surface
-    /// the parent draws holds, in viewport pixels. The translation then moves the part's origin to the surface's.
+    /// the parent draws holds, in viewport pixels, and for a screenshot, the part the screenshot shows. The translation
+    /// then moves the part's origin to the surface's.
     raster_region: Option<IntRect>,
 
     painted_frame: Option<PaintedFrame>,
@@ -301,11 +313,20 @@ pub struct ContextPresenting {
 }
 
 impl ContextPresenting {
+    pub fn quantized_high_dynamic_range_headroom(&self) -> Option<f32> {
+        let headroom = self.display_high_dynamic_range_headroom?;
+        // Round down in sixteenths of a stop so small variations do not invalidate tiles.
+        let stops = (ak::math::log2(headroom) * 16.0).floor() / 16.0;
+        // Some screens report 1.0 until a layer requests extended range.
+        Some(ak::math::exp2(stops).min(headroom).max(1.0625))
+    }
+
     pub fn new(presents_to_client: bool) -> Self {
         Self {
             presents_to_client,
             display_id: None,
             display_refresh_rate: 60.0,
+            display_high_dynamic_range_headroom: None,
             presents_from_cpu_memory: false,
             scales_frames_to_fit: false,
             shown_in_remote_layer: false,
@@ -625,6 +646,10 @@ impl ContextPresenting {
         self.frame_without_store_in_flight = false;
     }
 
+    pub fn raster_scale(&self) -> FloatSize {
+        self.raster_scale
+    }
+
     pub fn has_surface_drawn_by_parent(&self) -> bool {
         self.surface_drawn_by_parent.is_some()
     }
@@ -822,10 +847,10 @@ impl ContextPresenting {
         if self.viewport_size.is_empty() {
             return IntSize::default();
         }
-        if self.presents_to_client {
-            return self.viewport_size;
-        }
         let rastered_rect = self.raster_region.unwrap_or_else(|| rect_of_size(self.viewport_size));
+        if self.presents_to_client {
+            return size_of(rastered_rect);
+        }
         IntSize {
             width: ((rastered_rect.x + rastered_rect.width) as f32 * self.raster_scale.width
                 + self.raster_translation.x)
@@ -1033,7 +1058,10 @@ impl ContextPresenting {
         let (surface, holds_earlier_frame) = match self.surface_drawn_by_parent.take() {
             Some(surface) if surface.size() == raster_size => (surface, true),
             _ => {
-                let Some(surface) = env.raster.create_surface(raster_size, None, false) else {
+                let Some(surface) = env
+                    .raster
+                    .create_surface(raster_size, None, false, PixelRange::Standard)
+                else {
                     // The parent draws nothing of the context into the tiles it rasters now. A new generation makes
                     // the next frame of the parent key those tiles again, and so paint the context again.
                     self.frame_generation += 1;
@@ -1079,11 +1107,14 @@ impl ContextPresenting {
         self.presents_next_frame_in_full = false;
     }
 
-    /// Paints a screenshot into the target, without the overlays of the browser and at the raster's own scale.
+    /// Paints a screenshot into the target, without the overlays of the browser and at the raster's own scale: as the
+    /// first frame of a context that only the reader of the screenshot sees, through layers and tiles of its own, so
+    /// that tests that compare screenshots check the path that frames are presented through.
     pub fn paint_screenshot(
         &mut self,
         env: &PresentingEnvironment<'_>,
         target: &Rc<PaintingSurface>,
+        origin: IntPoint,
         display_list: &Rc<DisplayList>,
         frame_inputs: &FrameInputs,
     ) {
@@ -1091,52 +1122,24 @@ impl ContextPresenting {
             display_list,
             frame_inputs,
         };
-        if !screenshots_paint_from_layers() || !self.paint_screenshot_from_layers(env, target, &frame) {
-            let save_count = env.raster.save(target);
-            if let Some(raster_to_frame) = frame_inputs.raster_to_frame {
-                apply_raster_to_frame(env.raster, target, raster_to_frame);
-            }
-            replay_into(env, target, &frame, ReplaySelection::default());
-            env.raster.restore_to_count(target, save_count);
-        }
-        env.raster.flush(target);
-    }
-
-    /// Paints a screenshot as the first frame of a context that only the reader of the screenshot sees, through layers
-    /// and tiles of its own. Answers false, and paints nothing, where the layers cannot paint the screenshot as a replay
-    /// of the list paints it.
-    fn paint_screenshot_from_layers(
-        &mut self,
-        env: &PresentingEnvironment<'_>,
-        target: &Rc<PaintingSurface>,
-        frame: &FrameToPaint<'_>,
-    ) -> bool {
-        // The layers are rastered under the raster transform, which a screenshot does not apply. A screenshot taken
-        // while the frame maps the raster to its pixels through a transform replays the list through it instead.
         let target_size = target.size();
-        if target_size.is_empty()
-            || self.raster_transform() != FloatMatrix4x4::identity()
-            || frame.frame_inputs.raster_to_frame.is_some()
-        {
-            return false;
-        }
-        self.with_layered_paint_state(LayeredPaintState::of_screenshot(target_size), |this| {
+        self.with_layered_paint_state(LayeredPaintState::of_screenshot(target_size, origin), |this| {
             let live_content = this.live_content(env, frame.display_list);
             let pending_frame = PendingFrame::within(rect_of_size(target_size));
-            let mut frame_damage = this.frame_damage_for(env, &pending_frame, frame, &live_content);
+            let mut frame_damage = this.frame_damage_for(env, &pending_frame, &frame, &live_content);
             let (_, rects_painted_straight) =
-                this.raster_and_present_layers(env, target, frame, &mut frame_damage, &live_content, false, false);
+                this.raster_and_present_layers(env, target, &frame, &mut frame_damage, &live_content, false, false);
             this.composite_frame_from_layers(
                 env,
                 target,
-                frame,
+                &frame,
                 frame_damage.rect_in_raster_device_pixels,
                 &frame_damage.layers,
                 &rects_painted_straight,
                 false,
             );
         });
-        true
+        env.raster.flush(target);
     }
 
     /// Runs `paint` with the state that painting through the layers reads and changes swapped for `state`, and then
@@ -1156,6 +1159,9 @@ impl ContextPresenting {
             viewport_size,
             shown_in_remote_layer,
             backing_stores,
+            raster_scale,
+            raster_translation,
+            raster_region,
         } = state;
         std::mem::swap(&mut self.layers, layers);
         std::mem::swap(&mut self.painted_frame, painted_frame);
@@ -1163,6 +1169,9 @@ impl ContextPresenting {
         std::mem::swap(&mut self.viewport_size, viewport_size);
         std::mem::swap(&mut self.shown_in_remote_layer, shown_in_remote_layer);
         std::mem::swap(&mut self.backing_stores, backing_stores);
+        std::mem::swap(&mut self.raster_scale, raster_scale);
+        std::mem::swap(&mut self.raster_translation, raster_translation);
+        std::mem::swap(&mut self.raster_region, raster_region);
     }
 
     /// The surface that holds the frame on screen as a whole, with what the window server shows above the store
@@ -1216,16 +1225,18 @@ impl ContextPresenting {
         if let Some(painted_frame) = painted_frame_shown_by_window_server
             .filter(|painted_frame| painted_frame.layers.window_server_shows_every_layer())
         {
-            let composited = env
-                .raster
-                .create_surface(self.size_of_latest_rendered_frame, None, false)?;
+            let composited =
+                env.raster
+                    .create_surface(self.size_of_latest_rendered_frame, None, false, PixelRange::Standard)?;
             composite_layers_shown_by_window_server(&composited, painted_frame);
             return Some(composited);
         }
         let mut source = self.backing_stores.latest_rendered_surface()?;
         if let Some(painted_frame) = painted_frame_shown_by_window_server {
             let source_size = source.size();
-            let composited = env.raster.create_surface(source_size, Some(&source), false);
+            let composited = env
+                .raster
+                .create_surface(source_size, Some(&source), false, PixelRange::Standard);
             if let Some(composited) = composited {
                 let source_rect = rect_of_size(source_size);
                 env.raster.draw_surface(
@@ -1275,17 +1286,33 @@ impl ContextPresenting {
         target: &Rc<PaintingSurface>,
         frame_inputs: &FrameInputs,
     ) {
-        env.raster
-            .paint(env.context_id, target, PaintingResources::Overlays, false, |painter| {
-                frame_inputs.overlays.paint(painter);
-            });
+        env.raster.paint(
+            env.context_id,
+            target,
+            PaintingResources::Overlays,
+            false,
+            None,
+            |painter| {
+                let start = painter.start;
+                frame_inputs.overlays.paint(&mut ReplayCanvas::new(painter, start));
+            },
+        );
         let Some(layer_overlay_frame) = self.layer_overlay.latest_frame() else {
             return;
         };
-        env.raster
-            .paint(env.context_id, target, PaintingResources::Overlays, false, |painter| {
-                layer_overlay_frame.records.paint(painter);
-            });
+        env.raster.paint(
+            env.context_id,
+            target,
+            PaintingResources::Overlays,
+            false,
+            None,
+            |painter| {
+                let start = painter.start;
+                layer_overlay_frame
+                    .records
+                    .paint(&mut ReplayCanvas::new(painter, start));
+            },
+        );
     }
 
     /// Until when the compositor layers overlay needs frames without anything else changing.
@@ -1369,6 +1396,7 @@ pub(crate) fn replay_with_scroll_offsets(
         target,
         PaintingResources::Page,
         selection.allows_lcd_text,
+        selection.gain_map_headroom,
         |painter| {
             let replay_frame = ReplayFrame {
                 scroll_offsets,
@@ -1384,24 +1412,31 @@ pub(crate) fn replay_with_scroll_offsets(
                 display_list.root_group_color(),
                 &replay_frame,
                 selection,
+                painter.start,
                 painter,
             );
         },
     );
 }
 
-/// Composites rasters of the frame into the target through `composite`, which enters the effects the compositor applies
-/// to them as a replay of the frame's list enters them.
+/// Composites rasters of the frame into the target, which is what `composited_into` says, through `composite`, which
+/// enters the effects the compositor applies to them as a replay of the frame's list enters them.
 pub(crate) fn composite_inside_effects_of_frame(
     env: &PresentingEnvironment<'_>,
     target: &Rc<PaintingSurface>,
     frame: &FrameToPaint<'_>,
+    composited_into: CompositedInto,
     composite: impl FnOnce(&mut CompositingInsideEffects<'_, '_, FfiRasterPainter>),
 ) {
     let frame_inputs = frame.frame_inputs;
     let display_list = frame.display_list;
-    env.raster
-        .paint(env.context_id, target, PaintingResources::Page, false, |painter| {
+    env.raster.paint(
+        env.context_id,
+        target,
+        PaintingResources::Page,
+        false,
+        None,
+        |painter| {
             let replay_frame = ReplayFrame {
                 scroll_offsets: frame_inputs.presented_scroll_state_snapshot.device_offsets(),
                 scrollbars: &frame_inputs.scrollbars,
@@ -1415,10 +1450,13 @@ pub(crate) fn composite_inside_effects_of_frame(
                 storage,
                 display_list.root_group_color(),
                 &replay_frame,
+                composited_into,
+                painter.start,
                 painter,
                 composite,
             );
-        });
+        },
+    );
 }
 
 #[cfg(test)]

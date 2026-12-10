@@ -22,11 +22,11 @@ DOMHighResTimeStamp coarsen_time(DOMHighResTimeStamp timestamp, HTML::CanUseCros
         coarsening_factor = 200;
 
     // 3. In an implementation-defined manner, coarsen and potentially jitter timestamp such that its resolution will not exceed time resolution
-    auto bucket = static_cast<i64>(floor(timestamp * static_cast<double>(coarsening_factor)));
-    timestamp = static_cast<double>(bucket) / static_cast<double>(coarsening_factor);
+    auto bucket = floor(timestamp * static_cast<double>(coarsening_factor));
+    timestamp = bucket / static_cast<double>(coarsening_factor);
     // NB: Division can represent the exact bucket boundary slightly below its intended value. Move such a result up
     //     by one representable value so that coarsening it again does not select the previous bucket.
-    if (floor(timestamp * static_cast<double>(coarsening_factor)) < static_cast<double>(bucket))
+    if (floor(timestamp * static_cast<double>(coarsening_factor)) < bucket)
         timestamp = nextafter(timestamp, AK::Infinity<double>);
 
     // FIXME: Applying jitter to the coarsened timestamp here may decrease our susceptibility to timing attacks.
@@ -54,6 +54,31 @@ DOMHighResTimeStamp unsafe_shared_current_time()
     // The unsafe shared current time must return the current value of the shared monotonic clock.
     // Note: This is in milliseconds (stored as a double).
     return MonotonicTime::now().to_seconds_f64() * 1000.0;
+}
+
+// https://w3c.github.io/hr-time/#dfn-estimated-monotonic-time-of-the-unix-epoch
+DOMHighResTimeStamp estimated_monotonic_time_of_the_unix_epoch()
+{
+    // Each group of environment settings objects that could possibly communicate in any way
+    // has an estimated monotonic time of the Unix epoch, a moment on the monotonic clock,
+    // whose value is initialized by the following steps:
+    // AD-HOC: The estimate is initialized once per process, since nothing shares it between processes, though
+    //         environment settings objects in different processes can communicate.
+    static DOMHighResTimeStamp const estimated_monotonic_time = [] {
+        // 1. Let wall time be the wall clock's unsafe current time.
+        auto wall_time = wall_clock_unsafe_current_time();
+
+        // 2. Let monotonic time be the monotonic clock's unsafe current time.
+        auto monotonic_time = unsafe_shared_current_time();
+
+        // 3. Let epoch time be monotonic time - (wall time - Unix epoch)
+        auto epoch_time = monotonic_time - (wall_time - 0);
+
+        // 4. Initialize the estimated monotonic time of the Unix epoch to the result of calling coarsen time with
+        //    epoch time
+        return coarsen_time(epoch_time);
+    }();
+    return estimated_monotonic_time;
 }
 
 }

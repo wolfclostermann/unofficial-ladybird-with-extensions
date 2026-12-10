@@ -29,11 +29,13 @@ pub enum ReplacedContentInput {
     /// A `<textarea>`'s `cols` and `rows`: its natural size is that many `ch` by that many `lh`.
     TextArea { cols: u32, rows: u32 },
     /// An `<input>`'s preferred character count and whether its type makes it a text entry widget.
-    /// Number inputs with a range-derived or explicit count reserve space for their stepper too.
+    /// Number inputs with a range-derived or explicit count reserve space for their stepper too. A file input with
+    /// at most one selected file elides the text that doesn't fit in the middle of its line.
     Input {
         size: u32,
         is_text_entry: bool,
         include_number_stepper: bool,
+        applies_middle_ellipsis: bool,
     },
     /// An `<input>` in the Range state, a slider.
     RangeInput,
@@ -76,6 +78,7 @@ impl ReplacedContentInput {
                 size: values[0],
                 is_text_entry: kind == Kind::TextEntryInput as u8,
                 include_number_stepper: values[1] != 0,
+                applies_middle_ellipsis: values[2] != 0,
             },
             kind if kind == Kind::RangeInput as u8 => Self::RangeInput,
             kind if kind == Kind::Canvas as u8 => Self::Canvas {
@@ -1494,7 +1497,19 @@ impl RetainedState {
         // If the query container does not have a principal box, or the principal box is not a layout containment box,
         // or the query container does not support container size queries on the relevant axes,
         // then the result of evaluating the size feature is unknown.
+        // NB: Containment does not apply to the boxes SVG lays out inside an svg element, foreignObject included, so
+        //     they do not support size queries.
+        let is_svg_internal_box = matches!(
+            box_kind,
+            ElementBoxKind::SvgGraphics
+                | ElementBoxKind::SvgText
+                | ElementBoxKind::SvgTextPath
+                | ElementBoxKind::SvgForeignObject
+                | ElementBoxKind::SvgImage
+                | ElementBoxKind::SvgGeometry
+        );
         let size_queries_available = box_kind != ElementBoxKind::NoBox
+            && !is_svg_internal_box
             && !display.is_none()
             && !display.is_contents()
             && !display.is_table_inside()
@@ -2130,7 +2145,7 @@ impl StyleEngine {
     /// layout. This is deliberately a proof of independence rather than a list of properties which
     /// usually avoid layout: anything not explicitly known to preserve geometry remains observable.
     #[must_use]
-    pub fn pending_transaction_may_affect_layout_geometry(&self) -> bool {
+    pub fn pending_transaction_may_affect_layout_geometry(&mut self) -> bool {
         self.host.element_inputs.moves_environment()
             || self.retained.projection.has_written_links()
             || self.host.program_staging.is_dirty()

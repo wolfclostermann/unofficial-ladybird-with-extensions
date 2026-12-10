@@ -5,6 +5,7 @@
  */
 
 use super::*;
+use ak::character_types::is_ascii_space;
 use prepared_inline_content::{
     InlineBoxEvent, InlineContentPreparationBuffers, PreparedBidi, PreparedInlineContent, PreparedItem, PreparedTabStop,
 };
@@ -535,7 +536,7 @@ impl Item {
         let text = &context.pass.text_content(self.node).text;
         text[self.offset_in_node..self.offset_in_node + self.length_in_node]
             .last()
-            .is_some_and(|unit| line_box_fragment::is_ascii_space(*unit))
+            .is_some_and(|unit| is_ascii_space(*unit))
     }
 
     pub(crate) fn allows_overflow_break(
@@ -1318,10 +1319,19 @@ impl PreparedInlineContent {
         if !context.atomic_items_are_right_to_left {
             context.bidi_paragraphs = self.bidi_paragraphs();
         }
+        let atomic_fork_candidates = if atomic_sizing != AtomicInlineSizing::Contributions {
+            context.atomic_inline_fork_candidates(&self.items)
+        } else {
+            Vec::new()
+        };
         let (entered_box_model_nodes, empty_inline_boxes, items) = RunItemResolver {
             context,
             prepared: &self,
             atomic_sizing,
+            atomic_fork_candidates,
+            next_atomic_fork_candidate: 0,
+            atomic_laid_out_ahead: formatting_context::ChildRunsLaidOutAhead::default(),
+            handed_over_atomic_to_runs_laid_out_ahead: false,
             pending_inline_edges: Vec::new(),
             closed_bidi_empty_boxes: Vec::new(),
             box_model_node_stack: Vec::new(),
@@ -1436,7 +1446,7 @@ impl<'pass> InlineContentPreparer<'pass> {
                 } else if item.length_in_node() > 0 {
                     let text = &self.pass.text_content(item.node()).text;
                     let last_code_unit = text[item.offset_in_node() + item.length_in_node() - 1];
-                    *follows_collapsible_space = line_box_fragment::is_ascii_space(last_code_unit)
+                    *follows_collapsible_space = is_ascii_space(last_code_unit)
                         && matches!(
                             self.style(self.pass.parent(item.node())).white_space_collapse(),
                             white_space_collapse::COLLAPSE | white_space_collapse::PRESERVE_BREAKS
@@ -1765,12 +1775,12 @@ impl<'pass> InlineContentPreparer<'pass> {
                 || text_is_set_upright(
                     text_context.writing_mode,
                     text_context.text_orientation,
-                    text_chunker::code_point_at(text_context.text, chunk.start()),
+                    ak::unicode_utils::code_point_at(text_context.text, chunk.start()),
                 )
                 || text_is_set_upright(
                     text_context.writing_mode,
                     text_context.text_orientation,
-                    text_chunker::code_point_at(text_context.text, next.start()),
+                    ak::unicode_utils::code_point_at(text_context.text, next.start()),
                 )
             {
                 break;
@@ -1848,7 +1858,7 @@ impl<'pass> InlineContentPreparer<'pass> {
                 && text_is_set_upright(
                     text_context.writing_mode,
                     text_context.text_orientation,
-                    text_chunker::code_point_at(text, 0),
+                    ak::unicode_utils::code_point_at(text, 0),
                 )
         };
         let mut shape = libgfx_rust::text_layout::shape_text_shared(
@@ -2113,6 +2123,10 @@ struct RunItemResolver<'resolver, 'context> {
     context: &'resolver mut inline_formatting_context::InlineFormattingContext<'context>,
     prepared: &'resolver PreparedInlineContent,
     atomic_sizing: AtomicInlineSizing,
+    atomic_fork_candidates: Vec<(usize, Node)>,
+    next_atomic_fork_candidate: usize,
+    atomic_laid_out_ahead: formatting_context::ChildRunsLaidOutAhead,
+    handed_over_atomic_to_runs_laid_out_ahead: bool,
     pending_inline_edges: Vec<PendingInlineEdge>,
     closed_bidi_empty_boxes: Vec<Node>,
     /// The inline boxes the resolver is inside, each with the number of in-flow items there were when it began.
@@ -2689,8 +2703,14 @@ impl<'context> RunItemResolver<'_, 'context> {
         if self.atomic_sizing == AtomicInlineSizing::Contributions {
             self.size_item_by_outer_inline_contributions(&mut item);
         } else {
-            let cells = self.context().hold_atomic_inline(node);
-            let (content_baselines, box_cells) = self.context().dimension_box_on_line(node, cells);
+            let (content_baselines, box_cells) = self.context.dimension_box_on_line_with_ahead(
+                item_index,
+                node,
+                &self.atomic_fork_candidates,
+                &mut self.next_atomic_fork_candidate,
+                &mut self.atomic_laid_out_ahead,
+                &mut self.handed_over_atomic_to_runs_laid_out_ahead,
+            );
             item.inline_size = box_cells.content_inline_size;
             item.padding_start = box_cells.padding_left;
             item.padding_end = box_cells.padding_right;

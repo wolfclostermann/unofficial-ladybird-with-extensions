@@ -38,6 +38,8 @@ use super::attr::AttrCore;
 use super::attr::NAMED_NODE_MAP_CORE_OFFSET;
 use super::attr::NamedNodeMapCore;
 use super::element_core::ElementCore;
+use super::element_objects::HTMLElementObjectWithPayload;
+use super::element_objects::RustPayload;
 use super::event_target::EventTargetRef;
 use super::mutation_observers::RareDataField;
 use super::node::Node;
@@ -52,19 +54,17 @@ use super::node_core::NodeCore;
 use super::node_core::NodeMember;
 use super::node_core::NodePointer;
 use super::node_core::NodeType;
-use super::node_core::ParentNodeCore;
 use super::node_core::ProcessingInstructionCore;
+use super::node_core::TreeVersions;
 use super::node_objects::DocumentTypeObject;
 use super::node_objects::ProcessingInstructionObject;
 use super::prefix::AttrPrefix;
 use super::prefix::DocumentFragmentPrefix;
 use super::prefix::DocumentPrefix;
 use super::prefix::ElementPrefix;
-use super::prefix::HTMLSlotElementPrefix;
+use super::prefix::HTMLElementPrefix;
 use super::prefix::NodePrefix;
-use super::prefix::ParentNodePrefix;
 use super::prefix::ShadowRootPrefix;
-use super::prefix::TextPrefix;
 use super::prefix::prefix_of;
 use super::slots::ShadowRootCore;
 use super::slots::SlotCore;
@@ -83,6 +83,14 @@ pub struct NodeRef {
 /// A node, as a function that crosses to C++ takes or returns it: C++ sees it as a raw pointer, which every ABI
 /// passes and returns as C does, where a GC::Ref is a class that MSVC returns through a hidden pointer.
 pub type RawNodeRef = NodeRef;
+
+// SAFETY: A node reference is a pointer to the start of a live cell, which is never null.
+unsafe impl libgc_api::CellPointer for NodeRef {
+    #[inline(always)]
+    fn cell_address(self) -> NonNull<core::ffi::c_void> {
+        self.cell.cast()
+    }
+}
 
 impl<'a> From<Node<'a>> for NodeRef {
     /// The node a read handle names, to hold beyond the read.
@@ -123,7 +131,7 @@ impl NodeRef {
     ///
     /// `cell` must be a live node, which the caller keeps alive for as long as the reference is held.
     #[inline(always)]
-    pub(super) unsafe fn from_cell_unchecked(cell: NonNull<NodeCell>) -> Self {
+    pub(crate) unsafe fn from_cell_unchecked(cell: NonNull<NodeCell>) -> Self {
         Self { cell }
     }
 
@@ -133,7 +141,7 @@ impl NodeRef {
     ///
     /// `pointer` must name a live node, which the caller keeps alive for as long as the reference is held.
     #[inline(always)]
-    pub(super) unsafe fn from_pointer(pointer: NodePointer) -> Self {
+    pub(crate) unsafe fn from_pointer(pointer: NodePointer) -> Self {
         // SAFETY: Guaranteed by the caller.
         unsafe { Self::decode(pointer) }
     }
@@ -144,14 +152,14 @@ impl NodeRef {
     ///
     /// `member` must be a field of a live cell that keeps the node it names alive.
     #[inline(always)]
-    pub(super) unsafe fn from_member(member: &NodeMember) -> Option<NodeRef> {
+    pub(crate) unsafe fn from_member(member: &NodeMember) -> Option<NodeRef> {
         // SAFETY: Guaranteed by the caller.
         member.get().map(|pointer| unsafe { Self::decode(pointer) })
     }
 
     /// The compressed pointer that names the node, as links and GC::Member fields hold it.
     #[inline(always)]
-    pub(super) fn pointer(self) -> NodePointer {
+    pub(crate) fn pointer(self) -> NodePointer {
         compress(self.cell())
     }
 
@@ -309,7 +317,7 @@ impl NodeRef {
     /// The element's core, read for as long as the reference is borrowed, during which nothing may call into C++, or
     /// none for a node that is no element.
     #[inline(always)]
-    pub(super) fn element_core(&self) -> Option<&ElementCore> {
+    pub(crate) fn element_core(&self) -> Option<&ElementCore> {
         if !self.is_element() {
             return None;
         }
@@ -354,7 +362,7 @@ impl NodeRef {
     /// no element.
     #[inline(always)]
     pub(super) fn attribute_map_cell(&self) -> Option<NonNull<NodeCell>> {
-        let compressed = self.element_core()?.attribute_list().attribute_map()?.get();
+        let compressed = self.element_core()?.data().attribute_map()?.get();
         // NB: A map is a cell like a node, which a compressed pointer names alike.
         Some(decompress(NodePointer::from_compressed(compressed)))
     }
@@ -363,7 +371,7 @@ impl NodeRef {
     /// call into C++, or none for an element that has no map, or a node that is no element.
     #[inline(always)]
     pub(super) fn attribute_map_core(&self) -> Option<&NamedNodeMapCore> {
-        let compressed = self.element_core()?.attribute_list().attribute_map()?.get();
+        let compressed = self.element_core()?.data().attribute_map()?.get();
         // NB: A map is a cell like a node, which a compressed pointer names alike.
         let map = decompress(NodePointer::from_compressed(compressed));
         // SAFETY: An element keeps its map alive, which embeds its core NAMED_NODE_MAP_CORE_OFFSET bytes into its cell,
@@ -377,18 +385,22 @@ impl NodeRef {
         })
     }
 
-    /// The core of a ParentNode, an element, a document or a DocumentFragment, read for as long as the reference is
-    /// borrowed, during which nothing may call into C++, or none for any other node.
+    /// The version counters of the tree a document or a DocumentFragment heads, read for as long as the reference is
+    /// borrowed, during which nothing may call into C++, or none for any other node, see tree_version.rs.
     #[inline(always)]
-    pub(super) fn parent_node_core(&self) -> Option<&ParentNodeCore> {
-        if !matches!(
-            self.node_type(),
-            NodeType::ELEMENT_NODE | NodeType::DOCUMENT_NODE | NodeType::DOCUMENT_FRAGMENT_NODE
-        ) {
-            return None;
+    pub(super) fn tree_versions(&self) -> Option<&TreeVersions> {
+        match self.node_type() {
+            NodeType::DOCUMENT_NODE => {
+                // SAFETY: Every document starts with a DocumentPrefix, which Document.cpp asserts.
+                Some(&unsafe { prefix_of::<DocumentPrefix, _>(self.pinned_cell()) }.tree_versions)
+            }
+            NodeType::DOCUMENT_FRAGMENT_NODE => {
+                // SAFETY: Every DocumentFragment starts with a DocumentFragmentPrefix, which DocumentFragment.cpp
+                //         asserts.
+                Some(&unsafe { prefix_of::<DocumentFragmentPrefix, _>(self.pinned_cell()) }.tree_versions)
+            }
+            _ => None,
         }
-        // SAFETY: Every ParentNode starts with a ParentNodePrefix, which ParentNode.cpp asserts.
-        Some(&unsafe { prefix_of::<ParentNodePrefix, _>(self.pinned_cell()) }.core)
     }
 
     /// The core of the node's node document, read for as long as the reference is borrowed, during which nothing may
@@ -416,20 +428,16 @@ impl NodeRef {
         Self::follow(self.element_core()?.shadow_root())
     }
 
-    /// The assigned slot of a slottable, an element or a Text node, which DOM::Element and DOM::Text keep in their
-    /// cores, or none for any other node.
+    /// The assigned slot of a slottable, an element or a Text node, which DOM::Element keeps in its core and DOM::Text in
+    /// the core in its rare data, or none for any other node.
     /// https://dom.spec.whatwg.org/#slotable-assigned-slot
     #[inline(always)]
     pub fn assigned_slot(self) -> Option<NodeRef> {
         match self.node_type() {
             NodeType::ELEMENT_NODE => Self::follow(self.element_core()?.assigned_slot()),
             NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE => {
-                // SAFETY: Every Text node starts with a TextPrefix, which Text.cpp asserts.
-                Self::follow(
-                    unsafe { prefix_of::<TextPrefix, _>(self.pinned_cell()) }
-                        .core
-                        .assigned_slot(),
-                )
+                // SAFETY: The node is a Text node.
+                Self::follow(unsafe { self.rare_data().text_core() }?.assigned_slot())
             }
             _ => None,
         }
@@ -437,7 +445,7 @@ impl NodeRef {
 
     /// The node after this one in tree order that is a descendant of `root`, an inclusive ancestor of it, or none.
     #[inline(always)]
-    pub(super) fn next_in_subtree(self, root: NodeRef) -> Option<NodeRef> {
+    pub(crate) fn next_in_subtree(self, root: NodeRef) -> Option<NodeRef> {
         if let Some(first_child) = self.first_child() {
             return Some(first_child);
         }
@@ -451,6 +459,29 @@ impl NodeRef {
         None
     }
 
+    /// The payload of an element of a class whose payload Rust defines, read for as long as the reference is borrowed,
+    /// see element_objects.rs.
+    ///
+    /// # Safety
+    ///
+    /// The node must be an element of a class whose payload is `P`.
+    #[inline(always)]
+    pub(crate) unsafe fn payload<P: RustPayload>(&self) -> &P {
+        // SAFETY: Guaranteed by the caller.
+        unsafe { HTMLElementObjectWithPayload::<P>::payload_at(self.pinned_cell().cast()) }
+    }
+
+    /// The prefix of an HTML element, read for as long as the reference is borrowed, or none for a node that is no HTML
+    /// element.
+    #[inline(always)]
+    pub(crate) fn html_element_prefix(&self) -> Option<&HTMLElementPrefix> {
+        if !self.class_id().is_a(NodeClassId::HTMLElement) {
+            return None;
+        }
+        // SAFETY: Every HTML element starts with an HTMLElementPrefix, which HTMLElement.cpp asserts.
+        Some(unsafe { prefix_of::<HTMLElementPrefix, _>(self.pinned_cell()) })
+    }
+
     /// The core of a slot, read for as long as the reference is borrowed, during which nothing may call into C++, or
     /// none for a node that is no slot.
     #[inline(always)]
@@ -458,9 +489,8 @@ impl NodeRef {
         if !is_slot(*self) {
             return None;
         }
-        // SAFETY: Every slot is an HTML::HTMLSlotElement, which starts with an HTMLSlotElementPrefix, as
-        //         HTMLSlotElement.cpp asserts.
-        Some(&unsafe { prefix_of::<HTMLSlotElementPrefix, _>(self.pinned_cell()) }.core)
+        // SAFETY: The payload of a slot is a SlotCore.
+        Some(unsafe { self.payload::<SlotCore>() })
     }
 
     /// The prefix of an element, read for as long as the reference is borrowed, during which nothing may call into C++,
@@ -477,7 +507,7 @@ impl NodeRef {
     /// The core of a DocumentFragment node, read for as long as the reference is borrowed, during which nothing may call
     /// into C++, or none for any other node.
     #[inline(always)]
-    pub(super) fn document_fragment_core(&self) -> Option<&DocumentFragmentCore> {
+    pub(crate) fn document_fragment_core(&self) -> Option<&DocumentFragmentCore> {
         if self.node_type() != NodeType::DOCUMENT_FRAGMENT_NODE {
             return None;
         }

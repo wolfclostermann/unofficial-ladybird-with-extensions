@@ -82,7 +82,7 @@ private:
     virtual void crash_reports_changed() override;
     virtual void request_finished(u64 request_id, bool had_network_error, Optional<u32> response_code, Vector<HTTP::Header> response_headers, ByteString body) override;
     virtual void app_open_new_tab(Vector<URL::URL> urls) override;
-    virtual void app_open_new_window(Vector<URL::URL> urls) override;
+    virtual void app_open_new_window(Vector<URL::URL> urls, WebView::IsPrivate is_private) override;
     virtual void view_selected_text(u64 view_id, u64 request_id, Optional<ByteString> text) override;
     virtual void view_close_preflight_finished(u64 view_id, u64 request_id, bool may_close) override;
     virtual void view_page_dumps(u64 view_id, u64 request_id, Optional<String> dumps) override;
@@ -106,7 +106,7 @@ private:
     virtual void translator_close_session(u64 session_id) override;
     virtual void translator_translate(u64 request_id, u64 session_id, Web::TranslationUnit unit) override;
     virtual void translator_open_language_download_settings() override;
-    virtual void microphone_request_authorization() override;
+    virtual void capture_request_authorization(WebView::CaptureDevice device) override;
     virtual void default_browser_make_default() override;
     virtual void gamepad_start(bool ignore_system_gamepads) override;
     virtual void gamepad_set_polling(bool polling) override;
@@ -166,7 +166,7 @@ private:
     virtual void view_session_history_changed(u64 view_id, WebView::SessionHistorySnapshot history, URL::URL url) override;
     virtual void view_visited_page(u64 view_id, URL::URL url, Optional<String> title, WebView::HistoryVisitTransition transition) override;
     virtual void view_visited_page_title_change(u64 view_id, URL::URL url, String title) override;
-    virtual void view_favicon_change(u64 view_id, Optional<Gfx::ShareableBitmap> favicon) override;
+    virtual void view_favicon_change(u64 view_id, Optional<Gfx::ShareableBitmap> favicon, Optional<URL::URL> icon_url, Vector<URL::URL> redirect_sources) override;
     virtual void view_request_before_unload(u64 view_id, u64 answer_id, String source) override;
     virtual void view_request_external_url_confirmation(u64 view_id, u64 answer_id, URL::URL url, URL::Origin initiator_origin, String application_name) override;
     virtual void view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request) override;
@@ -239,8 +239,11 @@ private:
     virtual void view_minimize_window(u64 view_id) override;
     virtual void view_fullscreen_window(u64 view_id) override;
     virtual void view_exit_fullscreen_window(u64 view_id) override;
+    virtual void view_pointer_lock_change(u64 view_id, bool locked, String host) override;
     virtual void view_request_color_picker(u64 view_id, Color current_color) override;
     virtual void view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) override;
+    virtual void view_request_paste_confirmation(u64 view_id, u64 answer_id) override;
+    virtual void view_cancel_paste_confirmation(u64 view_id) override;
     virtual void view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) override;
     virtual void view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
     virtual void view_show_validation_message(u64 view_id, Gfx::IntPoint position, Utf16String message) override;

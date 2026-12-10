@@ -7,6 +7,7 @@
 #include <AK/HashMap.h>
 #include <LibGC/Root.h>
 #include <LibJS/HostClassBuilder.h>
+#include <LibJS/Runtime/AbstractOperations.h>
 #include <LibJS/Runtime/Array.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/HostObject.h>
@@ -150,7 +151,7 @@ private:
         if (auto* window = as_if<HTML::Window>(*wrappable))
             return window_proxy_for(window->browsing_context());
 
-        return wrap(m_target_world, m_target_realm, GC::Ref { *wrappable });
+        return &wrap(m_target_realm, *wrappable);
     }
 
     JS::Value derived_promise(JS::Promise& source_promise)
@@ -161,14 +162,14 @@ private:
         auto& realm = m_target_realm;
         auto capability = WebIDL::create_promise(realm);
         // NB: The source promise's own world reports it if nothing handles it. The promise that follows it is a view.
-        WebIDL::mark_promise_as_handled(capability);
+        WebIDL::mark_promise_as_handled(*capability);
 
         auto on_fulfilled_steps = GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(realm.heap(), GC::captures(realm, capability), [](JS::Realm& realm, GC::Ref<WebIDL::Promise>& capability, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
-            WebIDL::resolve_promise(realm, capability, value_for_world(realm, vm.argument(0)));
+            WebIDL::resolve_promise(*capability, value_for_world(realm, vm.argument(0)));
             return JS::js_undefined();
         });
         auto on_rejected_steps = GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(realm.heap(), GC::captures(realm, capability), [](JS::Realm& realm, GC::Ref<WebIDL::Promise>& capability, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
-            WebIDL::reject_promise(realm, capability, value_for_world(realm, vm.argument(0)));
+            TRY(JS::call(vm, *capability->reject(), JS::js_undefined(), value_for_world(realm, vm.argument(0))));
             return JS::js_undefined();
         });
 
@@ -224,19 +225,19 @@ private:
     {
         auto& vm = m_target_realm.vm();
         auto& source_realm = object.shape().realm();
-        Optional<HTML::StorageSerializationRecord> record;
+        Optional<HTML::SerializedTransferRecord> record;
         {
             HTML::TemporaryExecutionContext execution_context { source_realm };
-            auto serialized = HTML::structured_serialize_for_storage(vm, &object);
+            auto serialized = HTML::structured_serialize_with_transfer(source_realm, &object, {});
             if (serialized.is_error())
                 return JS::js_null();
             record = serialized.release_value();
         }
         HTML::TemporaryExecutionContext execution_context { m_target_realm };
-        auto deserialized = HTML::structured_deserialize(vm, *record, m_target_realm);
+        auto deserialized = HTML::structured_deserialize_with_transfer(*record, m_target_realm);
         if (deserialized.is_error())
             return JS::js_null();
-        return deserialized.release_value();
+        return deserialized.value().deserialized;
     }
 
     JS::Realm& m_target_realm;

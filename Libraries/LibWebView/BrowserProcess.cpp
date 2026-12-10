@@ -239,7 +239,7 @@ ErrorOr<BrowserProcess::ProcessDisposition> BrowserProcess::connect(Vector<ByteS
 #if defined(AK_OS_WINDOWS)
     // FIXME: Stop waiting after a while, as on the other platforms.
     OVERLAPPED overlapped {};
-    if (!LockFileEx(to_handle(startup_lock->fd()), LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
+    if (!LockFileEx(startup_lock->handle().native(), LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
         return Error::from_windows_error();
 #else
     // NB: Whoever has the lock is starting on this profile as well. We do not wait for it here, as one that is stuck
@@ -401,7 +401,8 @@ static BrowserProcess::Handover hand_over(UIProcessClient& client, Vector<ByteSt
     bool done = false;
     switch (new_window) {
     case NewWindow::Yes:
-        done = client.send_sync_until<Messages::UIProcessServer::CreateNewWindow>(deadline, raw_urls);
+    case NewWindow::Private:
+        done = client.send_sync_until<Messages::UIProcessServer::CreateNewWindow>(deadline, raw_urls, new_window == NewWindow::Private ? IsPrivate::Yes : IsPrivate::No);
         break;
     case NewWindow::No:
         done = client.send_sync_until<Messages::UIProcessServer::CreateNewTab>(deadline, raw_urls);
@@ -476,10 +477,10 @@ ErrorOr<void> BrowserProcess::connect_as_server()
 #else
 ErrorOr<void> BrowserProcess::connect_as_server(ByteString const& socket_path)
 {
-    auto socket_fd = TRY(Process::create_ipc_socket(socket_path));
+    auto socket = TRY(Process::create_ipc_socket(socket_path));
     m_socket_path = socket_path;
     m_local_server = Core::LocalServer::construct();
-    TRY(m_local_server->take_over_fd(socket_fd));
+    TRY(m_local_server->take_over_socket(move(socket)));
 
     m_local_server->on_accept = [this](auto client_socket) {
         auto transport = IPC::Transport::from_socket(move(client_socket));
@@ -503,9 +504,9 @@ void BrowserProcess::accept_transport(NonnullOwnPtr<IPC::Transport> transport)
             this->on_new_tab(raw_urls);
     };
 
-    client->on_new_window = [this](auto raw_urls) {
+    client->on_new_window = [this](auto raw_urls, IsPrivate is_private) {
         if (this->on_new_window)
-            this->on_new_window(raw_urls);
+            this->on_new_window(raw_urls, is_private);
     };
 }
 
@@ -582,10 +583,10 @@ void UIProcessConnectionFromClient::create_new_tab(Vector<ByteString> urls)
         on_new_tab(sanitize_urls(urls));
 }
 
-void UIProcessConnectionFromClient::create_new_window(Vector<ByteString> urls)
+void UIProcessConnectionFromClient::create_new_window(Vector<ByteString> urls, IsPrivate is_private)
 {
     if (on_new_window)
-        on_new_window(sanitize_urls(urls));
+        on_new_window(sanitize_urls(urls), is_private);
 }
 
 }

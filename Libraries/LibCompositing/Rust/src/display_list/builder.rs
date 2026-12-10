@@ -64,13 +64,6 @@ impl PendingInlineClip {
         }
     }
 
-    pub fn subtracting_rounded_rect(rect: FloatRect, corner_radii: CornerRadii) -> Self {
-        Self {
-            mode: ClipMode::Difference,
-            ..Self::intersecting_rounded_rect(rect, corner_radii)
-        }
-    }
-
     pub fn intersecting_path(path: &Path, path_winding_rule: WindingRule) -> Self {
         Self {
             kind: InlineClipKind::Path,
@@ -661,6 +654,27 @@ pub fn append_record<C: DisplayListCommand>(bytes: &mut Vec<u8>, command: &C, in
     command.write_ffi_bytes(&mut bytes[payload_start..payload_start + std::mem::size_of::<C>()]);
     let inline_start = payload_start + std::mem::size_of::<C>();
     bytes[inline_start..inline_start + inline_data.len()].copy_from_slice(inline_data);
+}
+
+/// Appends a record as `append_record()` does, with its inline data written in place rather than copied. `write` gets
+/// the bytes, with room for the command after the header, and where the payload starts. It appends the inline data
+/// and returns the command, whose spans are offsets from the start of the payload.
+pub fn append_record_with_inline_data<C: DisplayListCommand>(
+    bytes: &mut Vec<u8>,
+    write: impl FnOnce(&mut Vec<u8>, usize) -> C,
+) {
+    debug_assert_eq!(bytes.len() % COMMAND_ALIGNMENT, 0);
+    let start = bytes.len();
+    let payload_start = start + HEADER_SIZE;
+    let inline_start = payload_start + std::mem::size_of::<C>();
+    bytes.resize(inline_start, 0);
+    let command = write(bytes, payload_start);
+    debug_assert!(bytes.len() >= inline_start);
+    let padded_record_size = (bytes.len() - start).next_multiple_of(COMMAND_ALIGNMENT);
+    bytes.resize(start + padded_record_size, 0);
+    let header = DisplayListBuilder::header_for::<C>(&[], None, padded_record_size - HEADER_SIZE);
+    header.write_ffi_bytes(&mut bytes[start..payload_start]);
+    command.write_ffi_bytes(&mut bytes[payload_start..inline_start]);
 }
 
 pub(crate) fn note_command(

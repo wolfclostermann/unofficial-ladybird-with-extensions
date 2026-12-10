@@ -11,6 +11,7 @@
 #include <LibCore/CrashHandler.h>
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/InheritedHandles.h>
 #include <LibCore/LocalServer.h>
 #include <LibCore/Platform/TaskRole.h>
 #include <LibCore/Platform/ThreadQoS.h>
@@ -21,6 +22,7 @@
 #include <LibCore/TimeZone.h>
 #include <LibCrypto/OpenSSL.h>
 #include <LibCrypto/OpenSSLForward.h>
+#include <LibFetch/Loader/GeneratedPagesLoader.h>
 #include <LibGfx/Font/SystemFallbackFonts.h>
 #include <LibIPC/ConnectionFromClient.h>
 #include <LibIPC/TransportHandle.h>
@@ -38,7 +40,6 @@
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowOrWorkerGlobalScope.h>
 #include <LibWeb/Internals/Internals.h>
-#include <LibWeb/Loader/GeneratedPagesLoader.h>
 #include <LibWeb/Loader/ResourceLoader.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
@@ -236,10 +237,18 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
 
     auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-render"sv));
 
+#if defined(AK_OS_WINDOWS)
+    if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error()) {
+        if (auto result = Core::CrashHandler::initialize(crash_report.value()); result.is_error())
+            warnln("Could not install crash report handler: {}", result.error());
+        (void)crash_report.release_value().release();
+    }
+#else
     if (crash_report_fd >= 0) {
         if (auto result = Core::CrashHandler::initialize(crash_report_fd); result.is_error())
             warnln("Could not install crash report handler: {}", result.error());
     }
+#endif
 
     if (wait_for_debugger) {
         Core::Process::wait_for_debugger_and_break();

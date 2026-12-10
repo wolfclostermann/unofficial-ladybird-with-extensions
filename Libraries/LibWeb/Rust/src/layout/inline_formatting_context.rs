@@ -251,13 +251,150 @@ fn apply_text_overflow_to_line(line: &mut line_box::LineBoxData, context: &Inlin
         };
         apply_text_overflow_at_left_edge(line, context, ellipsis, left_edge, shift, available_inline_size);
     } else {
-        let right_edge = if is_placed {
-            line.placed_inline_start + available_inline_size
+        let line_start = if is_placed {
+            line.placed_inline_start
         } else {
-            available_inline_size
+            CssPixels::default()
         };
-        apply_text_overflow_at_right_edge(line, context, ellipsis, right_edge, available_inline_size);
+        let ellipsis = if line.direction != direction::RTL && !line.bidi_reordered && context.applies_middle_ellipsis()
+        {
+            match apply_text_overflow_in_the_middle(line, context, ellipsis, line_start, available_inline_size) {
+                Ok(()) => return,
+                Err(ellipsis) => ellipsis,
+            }
+        } else {
+            ellipsis
+        };
+        apply_text_overflow_at_right_edge(
+            line,
+            context,
+            ellipsis,
+            line_start + available_inline_size,
+            available_inline_size,
+        );
     }
+}
+
+/// INTEROP: A file input elides the name of its one selected file in the middle of its line rather than at its end,
+///          which keeps the name's extension in view. The content before the first text and after the last text on the
+///          line stays whole, and the text between keeps what fits of its start and end on either side of the
+///          ellipsis. Hands the ellipsis back where the line has no text to elide, other content between its texts, or
+///          no room for the ellipsis.
+fn apply_text_overflow_in_the_middle(
+    line: &mut line_box::LineBoxData,
+    context: &InlineFormattingContext<'_>,
+    ellipsis: TextOverflowEllipsis,
+    line_start: CssPixels,
+    available_inline_size: CssPixels,
+) -> Result<(), TextOverflowEllipsis> {
+    let order = line.fragment_indices_in_visual_order();
+    let is_text = |fragment: &line_box_fragment::LineBoxFragmentData| {
+        fragment.glyphs.is_some() && !fragment.is_atomic_inline && !fragment.is_fully_truncated
+    };
+    let (Some(first), Some(last)) = (
+        order.iter().position(|&index| is_text(&line.fragments[index])),
+        order.iter().rposition(|&index| is_text(&line.fragments[index])),
+    ) else {
+        return Err(ellipsis);
+    };
+    if !order[first..=last].iter().all(|&index| is_text(&line.fragments[index])) {
+        return Err(ellipsis);
+    }
+    let text_start = line.fragments[order[first]].inline_offset;
+    let text_end = {
+        let fragment = &line.fragments[order[last]];
+        fragment.inline_offset + fragment.inline_length
+    };
+    let static_inline_size = (text_start - line_start) + (line_start + line.inline_length - text_end);
+    let ellipsis_inline_size = ellipsis.inline_size();
+    let available_for_text = available_inline_size - static_inline_size - ellipsis_inline_size;
+    if available_for_text <= CssPixels::default() {
+        return Err(ellipsis);
+    }
+    let available_on_left = available_for_text / 2;
+    let available_on_right = available_for_text - available_on_left;
+
+    // NB: The fragment that the ellipsis follows keeps the clusters of its text that end within the room on the left.
+    let mut left = first;
+    while left < last {
+        let fragment = &line.fragments[order[left]];
+        if fragment.inline_offset + fragment.inline_length - text_start > available_on_left {
+            break;
+        }
+        left += 1;
+    }
+    // NB: The fragment that the ellipsis precedes keeps the clusters of its text that start within the room on the
+    //     right.
+    let mut right = last;
+    while right > left {
+        let fragment = &line.fragments[order[right]];
+        if text_end - fragment.inline_offset > available_on_right {
+            break;
+        }
+        right -= 1;
+    }
+
+    let left_index = order[left];
+    let right_fragment = {
+        let fragment = &line.fragments[order[right]];
+        let glyph_data = fragment.glyphs.as_ref().unwrap();
+        let min_text_start = (text_end - available_on_right - fragment.inline_offset).to_double() as f32;
+        let (kept, kept_extent) = glyphs_of_clusters_kept(&glyph_data.glyphs, |start, _| start >= min_text_start);
+        let kept_start = kept_extent.map_or(glyph_data.width, |(start, _)| start);
+        let mut right_fragment = fragment.clone();
+        let glyph_data = right_fragment.glyphs.as_mut().unwrap();
+        glyph_data.glyphs = kept;
+        glyph_data.glyphs.update_positions(|_, x, _| *x -= kept_start);
+        glyph_data.width -= kept_start;
+        glyph_data.derived_placements_end = None;
+        let kept_start_px = CssPixels::nearest_value_for_f32(kept_start);
+        right_fragment.inline_offset += kept_start_px;
+        right_fragment.inline_length -= kept_start_px;
+        right_fragment.has_text_overflow_ellipsis = false;
+        right_fragment
+    };
+
+    let original_left_inline_length = line.fragments[left_index].inline_length;
+    let left_fragment = &mut line.fragments[left_index];
+    let left_fragment_start = left_fragment.inline_offset;
+    let glyph_data = left_fragment.glyphs.as_mut().unwrap();
+    let max_text_end = (text_start + available_on_left - left_fragment_start).to_double() as f32;
+    let (kept, kept_extent) = glyphs_of_clusters_kept(&glyph_data.glyphs, |_, end| end <= max_text_end);
+    let kept_end = kept_extent.map_or(0.0, |(_, end)| end);
+    glyph_data.glyphs = kept;
+    glyph_data.width = kept_end;
+    glyph_data.derived_placements_end = None;
+    left_fragment.inline_length = CssPixels::nearest_value_for_f32(kept_end);
+    left_fragment.has_text_overflow_ellipsis = true;
+    let layout_node = left_fragment.layout_node;
+    let ellipsis_start = left_fragment.start + left_fragment.length_in_code_units;
+    let ellipsis_offset = left_fragment_start + left_fragment.inline_length;
+
+    // NB: What follows the ellipsis moves up to it.
+    let right_offset = ellipsis_offset + ellipsis_inline_size;
+    let shift = right_fragment.inline_offset - right_offset;
+    let right_fragment_start = line.fragments[order[right]].inline_offset;
+    line.note_text_overflow_elision(left_fragment_start, original_left_inline_length, None);
+    for &hidden in &order[left + 1..=right] {
+        hide_fragment_for_text_overflow(&mut line.fragments[hidden], context);
+    }
+    for &after in &order[right + 1..] {
+        line.fragments[after].inline_offset -= shift;
+    }
+    for marker in &mut line.static_position_markers {
+        if marker.inline_offset > right_fragment_start {
+            marker.inline_offset -= shift;
+        }
+    }
+    let mut right_fragment = right_fragment;
+    right_fragment.inline_offset = right_offset;
+    // NB: The fragments stay in logical order: What's left of the fragment the ellipsis precedes follows that
+    //     fragment, and the ellipsis follows the fragment it ends.
+    line.fragments.insert(order[right] + 1, right_fragment);
+    let ellipsis_fragment = ellipsis.into_fragment(context, line, layout_node, ellipsis_start, ellipsis_offset);
+    line.fragments.insert(left_index + 1, ellipsis_fragment);
+    line.inline_length -= shift;
+    Ok(())
 }
 
 /// Where a fragment's border box starts and ends on its line: The fragment of an atomic inline is its content box.
@@ -1672,6 +1809,91 @@ pub(crate) struct InlineFormattingContext<'context> {
     used_insets_of_floats: RefCell<HashMap<Node, run_state::UsedInsets>>,
     /// The floats among the lines laid out ahead of them, to balance the lines.
     floats_laid_out_ahead_of_lines: RefCell<HashMap<Node, block_formatting_context::FloatLaidOutAheadOfItsPosition>>,
+    text_box_trim_sides: TextBoxTrimSides,
+    /// The formatted line laid out last, and how far text-box-trim moves its block-end edge up if it's the last one.
+    text_box_trim_end_of_latest_formatted_line: Cell<Option<(usize, CssPixels)>>,
+}
+
+/// Whether text-box-trim trims the block-start side of the first formatted line of an inline formatting context, and
+/// the block-end side of its last.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TextBoxTrimSides {
+    pub(crate) start: bool,
+    pub(crate) end: bool,
+}
+
+impl TextBoxTrimSides {
+    pub(crate) fn of_block_container(pass: &LayoutPass<'_>, block_container: Node) -> Self {
+        // FIXME: Trim the lines of vertical writing modes too.
+        if StyleValues::for_node(pass, block_container).writing_mode()
+            != crate::css::css_enums::writing_mode::HORIZONTAL_TB
+        {
+            return Self::default();
+        }
+        Self {
+            start: text_box_trim_reaches_lines_of(pass, block_container, true),
+            end: text_box_trim_reaches_lines_of(pass, block_container, false),
+        }
+    }
+}
+
+// https://drafts.csswg.org/css-inline-3/#text-box-trim
+fn text_box_trim_reaches_lines_of(pass: &LayoutPass<'_>, block_container: Node, at_start: bool) -> bool {
+    use crate::css::css_enums::text_box_trim;
+
+    let trims_side = if at_start {
+        text_box_trim::TRIM_START
+    } else {
+        text_box_trim::TRIM_END
+    };
+    let mut node = block_container;
+    loop {
+        let style = StyleValues::for_node(pass, node);
+        let trim = style.text_box_trim();
+        if trim == text_box_trim::TRIM_BOTH || trim == trims_side {
+            return true;
+        }
+        // "If there is no such line, or if there is intervening non-zero padding or borders, there is no effect."
+        // NB: A percentage counts as non-zero padding.
+        let (border, padding) = if at_start {
+            (style.border_top_width(), style.padding_top())
+        } else {
+            (style.border_bottom_width(), style.padding_bottom())
+        };
+        if border != CssPixels::default()
+            || padding.contains_percentage()
+            || padding.to_px(CssPixels::default()) != CssPixels::default()
+        {
+            return false;
+        }
+        // NB: An inline-level block container's lines are inside its parent's line, not its parent's first or last.
+        let facts = NodeFacts::new(pass, node);
+        if !facts.is_in_flow() || !facts.display().is_block_outside() {
+            return false;
+        }
+        let parent = pass.parent(node);
+        if parent.is_invalid() {
+            return false;
+        }
+        // NB: Like ::first-line, text-box-trim doesn't propagate through flex, grid, or table formatting contexts.
+        let parent_display = NodeFacts::new(pass, parent).display();
+        if !parent_display.is_flow_inside() && !parent_display.is_flow_root_inside() {
+            return false;
+        }
+        let is_in_flow_box = |child: &Node| {
+            let facts = NodeFacts::new(pass, *child);
+            !facts.is_text_node() && !facts.is_list_item_marker_box() && facts.is_in_flow()
+        };
+        let edge_child = if at_start {
+            pass.children(parent).find(is_in_flow_box)
+        } else {
+            pass.children_rev(parent).find(is_in_flow_box)
+        };
+        if edge_child != Some(node) {
+            return false;
+        }
+        node = parent;
+    }
 }
 
 /// What an inline formatting context resolved of an inline box on entering it.
@@ -1692,6 +1914,7 @@ impl<'context> InlineFormattingContext<'context> {
         pass: LayoutPass<'context>,
         parent: &'context block_formatting_context::BlockFormattingContext<'context>,
     ) -> Self {
+        let text_box_trim_sides = TextBoxTrimSides::of_block_container(&pass, block_container.node);
         Self {
             run,
             containing_block: block_container.node,
@@ -1719,6 +1942,47 @@ impl<'context> InlineFormattingContext<'context> {
             entered_inline_boxes: RefCell::new(HashMap::default()),
             used_insets_of_floats: RefCell::new(HashMap::default()),
             floats_laid_out_ahead_of_lines: RefCell::new(HashMap::default()),
+            text_box_trim_sides,
+            text_box_trim_end_of_latest_formatted_line: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn text_box_trim_sides(&self) -> TextBoxTrimSides {
+        self.text_box_trim_sides
+    }
+
+    pub(crate) fn set_text_box_trim_end_of_formatted_line(&self, line_index: usize, trim: CssPixels) {
+        self.text_box_trim_end_of_latest_formatted_line
+            .set(Some((line_index, trim)));
+    }
+
+    // https://drafts.csswg.org/css-inline-3/#text-box-trim
+    // "trim the block-end side of the last formatted line to the specified metric of its root inline box."
+    // NB: Lines after the last formatted line hold nothing, so they move up with its block end.
+    fn trim_block_end_of_last_formatted_line(&mut self) {
+        let Some((latest_formatted_line, trim)) = self.text_box_trim_end_of_latest_formatted_line.get() else {
+            return;
+        };
+        let lines = &mut self.line_data.get_mut().line_boxes;
+        let Some(last_formatted_line) = lines.iter().rposition(|line| line.counts_toward_widows_and_orphans()) else {
+            return;
+        };
+        if last_formatted_line != latest_formatted_line
+            || lines[last_formatted_line..]
+                .iter()
+                .any(|line| line.block_level_box.is_some())
+        {
+            return;
+        }
+        {
+            let line = &mut lines[last_formatted_line];
+            line.block_length -= trim;
+            line.block_end -= trim;
+        }
+        for line in &mut lines[last_formatted_line + 1..] {
+            line.block_start -= trim;
+            line.block_end -= trim;
+            line.next_line_block_offset -= trim;
         }
     }
 
@@ -1832,6 +2096,7 @@ impl<'context> InlineFormattingContext<'context> {
             current_line_index,
             current_line: data.line_boxes[current_line_index].clone(),
             floating_box_count: self.parent.floating_box_count(),
+            text_box_trim_end_of_latest_formatted_line: self.text_box_trim_end_of_latest_formatted_line.get(),
         });
         false
     }
@@ -2174,12 +2439,135 @@ impl<'context> InlineFormattingContext<'context> {
             false,
             self.block_container.percentage_block_insets_have_definite_basis,
         );
+        self.accept_laid_out_atomic_inline(node, laid_out)
+    }
+
+    fn atomic_inline_run_request(&self, node: Node) -> (used_values::RootInputCells, LayoutInput) {
+        let mut input = LayoutInput::new(
+            self.input.available_space,
+            self.input.containing_block_constraints,
+            ParticipationInParentFormattingContext::AtomicInline,
+        );
+        self.parent
+            .adjust_table_cell_child_input(node, &self.block_container, &mut input);
+        let cells = used_values::cells_before_sizing(&self.pass, node, input.containing_block_constraints);
+        (cells, input)
+    }
+
+    fn accept_laid_out_atomic_inline(
+        &self,
+        node: Node,
+        laid_out: formatting_context::ChildLayout,
+    ) -> (DerivedBaselines, used_values::RootInputCells) {
         laid_out.report_percentage_block_size_dependency_of(self.run, node);
         let baselines = laid_out.baselines();
         let cells = laid_out.cells();
         self.keep_placed_atomic_inline(node, laid_out.placed_child());
         self.keep_atomic_inline_fragment_arrival(node, laid_out.into_fragment_arrival(self.run));
         (baselines, cells)
+    }
+
+    pub(super) fn atomic_inline_fork_candidates(
+        &self,
+        items: &[prepared_inline_content::PreparedItem],
+    ) -> Vec<(usize, Node)> {
+        if self.run.fragmentainer.is_some()
+            || self.pass.lays_out_with_position_option()
+            || self.run.collects_devtools_layout_data()
+        {
+            return Vec::new();
+        }
+        parallel_layout::fork_candidates(
+            &self.pass,
+            items.iter().enumerate().filter_map(|(index, item)| {
+                if item.type_() != inline_level_iterator::ItemType::Element {
+                    return None;
+                }
+                let node = item.node();
+                let facts = self.facts(node);
+                (!self.pass.first_child(node).is_invalid()
+                    && !facts.is_fragmented_inline()
+                    && !facts.display().is_table_inside())
+                .then_some((index, node))
+            }),
+            |(_, node)| node,
+        )
+    }
+
+    /// Lays out `node`, an atomic inline-level box on a line, using or populating `laid_out_ahead` when parallel
+    /// atomic inline layout is active.
+    pub(crate) fn dimension_box_on_line_with_ahead(
+        &self,
+        item_index: usize,
+        node: Node,
+        candidates: &[(usize, Node)],
+        next_candidate: &mut usize,
+        laid_out_ahead: &mut formatting_context::ChildRunsLaidOutAhead,
+        handed_over_to_runs_laid_out_ahead: &mut bool,
+    ) -> (DerivedBaselines, used_values::RootInputCells) {
+        let is_candidate = candidates
+            .get(*next_candidate)
+            .is_some_and(|&(idx, _)| idx == item_index);
+        *next_candidate += usize::from(is_candidate);
+
+        if let Some(laid_out) = laid_out_ahead.take(self.run, item_index) {
+            let (content_baselines, laid_out_cells) = self.accept_laid_out_atomic_inline(node, laid_out);
+            debug_assert!(
+                laid_out_cells.has_definite_inline_size(),
+                "atomic inline-level run left its root's inline size unresolved"
+            );
+            return (content_baselines, laid_out_cells);
+        }
+
+        if is_candidate && !*handed_over_to_runs_laid_out_ahead {
+            let (cells, input) = self.atomic_inline_run_request(node);
+            let percentage_block_insets_have_definite_basis =
+                self.block_container.percentage_block_insets_have_definite_basis;
+            match formatting_context::plan_child_run(
+                self.run,
+                node,
+                input,
+                cells,
+                percentage_block_insets_have_definite_basis,
+            ) {
+                formatting_context::PlannedChildRun::Job(job) if job.reuses_stored_run() => {
+                    let laid_out = formatting_context::lay_out_child_run_job(self.run.pass, job);
+                    let (content_baselines, laid_out_cells) = self.accept_laid_out_atomic_inline(node, laid_out);
+                    debug_assert!(
+                        laid_out_cells.has_definite_inline_size(),
+                        "atomic inline-level run left its root's inline size unresolved"
+                    );
+                    return (content_baselines, laid_out_cells);
+                }
+                formatting_context::PlannedChildRun::Job(job) => {
+                    *handed_over_to_runs_laid_out_ahead = true;
+                    *laid_out_ahead = formatting_context::ChildRunsLaidOutAhead::lay_out_from_first_miss(
+                        self.run,
+                        (item_index, job),
+                        candidates[*next_candidate..].iter().map(|&(later_index, later_node)| {
+                            let (later_cells, later_input) = self.atomic_inline_run_request(later_node);
+                            (later_index, later_node, later_cells, later_input)
+                        }),
+                        percentage_block_insets_have_definite_basis,
+                    );
+                    let laid_out = laid_out_ahead
+                        .take(self.run, item_index)
+                        .expect("the item was laid out ahead");
+                    let (content_baselines, laid_out_cells) = self.accept_laid_out_atomic_inline(node, laid_out);
+                    debug_assert!(
+                        laid_out_cells.has_definite_inline_size(),
+                        "atomic inline-level run left its root's inline size unresolved"
+                    );
+                    return (content_baselines, laid_out_cells);
+                }
+                formatting_context::PlannedChildRun::Unplanned(cells, _) => {
+                    return self.dimension_box_on_line(node, cells);
+                }
+            }
+        }
+
+        let cells = self.hold_atomic_inline(node);
+        self.dimension_box_on_line(node, cells)
     }
 
     /// Lays out `node`, an atomic inline-level box on a line that starts out with the cells `cells`, and returns the
@@ -2217,6 +2605,20 @@ impl<'context> InlineFormattingContext<'context> {
 
     fn reset_parent_margin_state(&self) {
         self.parent.reset_margin_state();
+    }
+
+    /// Whether a text-overflow ellipsis takes the place of text in the middle of the lines, as the box asks that the
+    /// anonymous boxes between it and the containing block wrap the contents of.
+    fn applies_middle_ellipsis(&self) -> bool {
+        let mut node = self.containing_block;
+        while node != Node::INVALID {
+            let facts = self.facts(node);
+            if !facts.is_anonymous() {
+                return facts.applies_middle_ellipsis();
+            }
+            node = self.parent_node(node);
+        }
+        false
     }
 
     fn text_overflow_applies(&self) -> bool {
@@ -2916,6 +3318,7 @@ impl<'context> InlineFormattingContext<'context> {
         StateBeforeFindingLineBreaks {
             parent: self.parent.state_before_finding_line_breaks(),
             block_axis_float_clearance: self.block_axis_float_clearance.get(),
+            text_box_trim_end_of_latest_formatted_line: self.text_box_trim_end_of_latest_formatted_line.get(),
         }
     }
 
@@ -2923,6 +3326,8 @@ impl<'context> InlineFormattingContext<'context> {
     fn restore_state_after_finding_line_breaks(&self, state: StateBeforeFindingLineBreaks) {
         self.parent.restore_state_after_finding_line_breaks(state.parent);
         self.block_axis_float_clearance.set(state.block_axis_float_clearance);
+        self.text_box_trim_end_of_latest_formatted_line
+            .set(state.text_box_trim_end_of_latest_formatted_line);
     }
 
     /// Finds the heights that line fitting needs before placing floats or atomic content. Trials stop at block-level
@@ -3599,6 +4004,7 @@ impl<'context> InlineFormattingContext<'context> {
 
     pub(crate) fn generate_line_boxes(&mut self, mut iterator: inline_level_iterator::InlineLevelIterator) {
         self.fragmented_inlines_in_pre_order = iterator.fragmented_inlines_in_pre_order(self);
+        self.text_box_trim_end_of_latest_formatted_line.set(None);
         let fragmentation = self.parent.line_root_fragmentation(self.containing_block);
         let resume = fragmentation.as_ref().and_then(|fragmentation| fragmentation.resume);
         self.fragments_lines.set(
@@ -3610,8 +4016,11 @@ impl<'context> InlineFormattingContext<'context> {
                     .all(|item| item.type_ != inline_level_iterator::ItemType::BlockLevelBox),
         );
         let balances_lines = self.balances_lines(&iterator, fragmentation.as_ref());
-        // NB: A reused first line box keeps the outside marker it was laid out with.
+        // NB: A reused first line box keeps the outside marker it was laid out with, and a reused line keeps how
+        //     text-box-trim trimmed it.
         let (reused_lines, reused_item_count) = if self.parent.has_line_clamp()
+            || self.text_box_trim_sides.start
+            || self.text_box_trim_sides.end
             || resume.is_some()
             || balances_lines
             || self.parent.pending_outside_marker_line().is_some()
@@ -3802,6 +4211,8 @@ impl<'context> InlineFormattingContext<'context> {
                 data.line_boxes.push(state_at_clamp_point.current_line);
             }
             line_builder = state_at_clamp_point.line_builder;
+            self.text_box_trim_end_of_latest_formatted_line
+                .set(state_at_clamp_point.text_box_trim_end_of_latest_formatted_line);
             floating_boxes_after_clamp_point = self
                 .parent
                 .take_floating_boxes_from(state_at_clamp_point.floating_box_count);
@@ -4047,6 +4458,8 @@ impl<'context> InlineFormattingContext<'context> {
                 inline_alignment: AxisEdge::Start,
                 block_alignment: AxisEdge::Start,
                 alignment_derives_from_own_computed_values: false,
+                inline_safe_fallback: None,
+                block_safe_fallback: None,
             };
             'lines: for line in &self.line_data().line_boxes {
                 for marker in &line.static_position_markers {
@@ -4117,6 +4530,9 @@ impl<'context> InlineFormattingContext<'context> {
         self.generate_line_boxes(iterator);
         if uses_token_ink_metrics && let [line] = self.line_data.get_mut().line_boxes.as_mut_slice() {
             math_formatting_context::size_token_line_to_ink(line);
+        }
+        if self.text_box_trim_sides.end && self.fragmentainer_stop_token.borrow().is_none() {
+            self.trim_block_end_of_last_formatted_line();
         }
         if self.run.fragments.is_some() {
             self.fold_inline_ancestor_relative_insets_into_line_data();
@@ -4493,6 +4909,7 @@ impl<'context> InlineFormattingContext<'context> {
 struct StateBeforeFindingLineBreaks {
     parent: block_formatting_context::StateBeforeFindingLineBreaks,
     block_axis_float_clearance: CssPixels,
+    text_box_trim_end_of_latest_formatted_line: Option<(usize, CssPixels)>,
 }
 
 #[derive(Clone, Default)]
@@ -4522,6 +4939,7 @@ struct LineBuildingState<'builder, 'context> {
     current_line_index: usize,
     current_line: line_box::LineBoxData,
     floating_box_count: usize,
+    text_box_trim_end_of_latest_formatted_line: Option<(usize, CssPixels)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

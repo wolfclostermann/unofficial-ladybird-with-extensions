@@ -73,6 +73,7 @@ pub struct FfiFontSnapshot {
     pub line_gap: f32,
     pub x_height: f32,
     pub cap_height: f32,
+    pub alphabetic_baseline: f32,
     pub zero_advance: f32,
     pub average_character_advance: f32,
     pub maximum_character_advance: f32,
@@ -99,6 +100,8 @@ pub struct FontFacts {
     pub line_gap: f32,
     pub x_height: f32,
     pub cap_height: f32,
+    /// How far the font's alphabetic baseline sits above the baseline its glyphs are drawn on, in pixels.
+    pub alphabetic_baseline: f32,
     pub zero_advance: f32,
     /// The average and maximum horizontal advances in pixels. A missing metric is zero.
     pub character_advances: (f32, f32),
@@ -327,6 +330,7 @@ impl FontHandle {
                 line_gap: snapshot.line_gap,
                 x_height: snapshot.x_height,
                 cap_height: snapshot.cap_height,
+                alphabetic_baseline: snapshot.alphabetic_baseline,
                 zero_advance: snapshot.zero_advance,
                 character_advances: (snapshot.average_character_advance, snapshot.maximum_character_advance),
                 pixel_size: snapshot.pixel_size,
@@ -698,12 +702,16 @@ struct FrozenEntry {
 /// the font that it made. The list owns it.
 struct PendingFaceFont {
     make: NonNull<c_void>,
+    /// Held while `make` runs. `make` is an `AK::Function`, whose count of the calls running in
+    /// it is not atomic, so two threads must not call it at once.
+    making: std::sync::Mutex<()>,
     font: std::sync::OnceLock<FontHandle>,
 }
 
 // SAFETY: Making a font reads the typeface that the face publishes under a lock, and makes the
-// font through `Gfx::Typeface::font()`, which takes a lock too. What `make` holds is counted
-// atomically, so it may be released on any thread.
+// font through `Gfx::Typeface::font()`, which takes a lock too. Only one thread at a time calls
+// `make`, see `making`. What `make` holds is counted atomically, so it may be released on any
+// thread.
 unsafe impl Send for PendingFaceFont {}
 // SAFETY: See the Send implementation above.
 unsafe impl Sync for PendingFaceFont {}
@@ -1000,6 +1008,14 @@ impl FrozenEntry {
         if let Some(font) = pending_font.font.get() {
             return Some(font);
         }
+        let _making = pending_font
+            .making
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // NB: Another thread may have made the font while this one waited.
+        if let Some(font) = pending_font.font.get() {
+            return Some(font);
+        }
         // SAFETY: The list owns `make`, which answers with a live font and a reference for the caller, or with null.
         let font = unsafe { ladybird_gfx_pending_face_font(pending_font.make.as_ptr()) };
         if font.is_null() {
@@ -1212,6 +1228,7 @@ impl FrozenFontList {
                             .flatten(),
                         pending_font: NonNull::new(entry.pending_font).map(|make| PendingFaceFont {
                             make,
+                            making: std::sync::Mutex::new(()),
                             font: std::sync::OnceLock::new(),
                         }),
                         wanted: std::sync::atomic::AtomicBool::new(false),
@@ -1296,10 +1313,6 @@ impl FrozenFontList {
     /// point, and its first available font, only move when this does.
     pub fn fill_generation(&self) -> u32 {
         self.fill_generation.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub fn has_pending_faces(&self) -> bool {
-        self.entries.iter().any(|entry| entry.pending().is_some())
     }
 
     fn invisible_variant(&self, font: &FontHandle) -> FontHandle {

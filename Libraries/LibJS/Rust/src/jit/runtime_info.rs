@@ -71,6 +71,7 @@ use crate::runtime::function_environment::{
 use crate::runtime::generator_object::GeneratorObject;
 use crate::runtime::module_environment::ModuleEnvironment;
 use crate::runtime::object::{ObjectMethods, PropertyKind};
+use crate::runtime::proxy_object::ProxyObject;
 use crate::runtime::string_object::StringObject;
 use crate::runtime::string_prototype::StringPrototype;
 
@@ -243,6 +244,7 @@ fn runtime_layout() -> RuntimeLayout {
         function_object_builtin: offset(offset_of!(Object, class_bits)),
         builtin_string_prototype_char_code_at: Builtin::StringPrototypeCharCodeAt as u8,
         builtin_string_prototype_char_at: Builtin::StringPrototypeCharAt as u8,
+        builtin_string_prototype_code_point_at: Builtin::StringPrototypeCodePointAt as u8,
         builtin_math_abs: Builtin::MathAbs as u8,
         builtin_math_floor: Builtin::MathFloor as u8,
         builtin_math_ceil: Builtin::MathCeil as u8,
@@ -254,6 +256,7 @@ fn runtime_layout() -> RuntimeLayout {
         builtin_math_cos: Builtin::MathCos as u8,
         builtin_math_tan: Builtin::MathTan as u8,
         builtin_math_pow: Builtin::MathPow as u8,
+        builtin_math_random: Builtin::MathRandom as u8,
         // NB: Filled in by runtime_info().
         typeof_strings: TypeofStrings::default(),
         fly_string_cache: 0,
@@ -272,6 +275,8 @@ fn runtime_layout() -> RuntimeLayout {
         large_numeric_string_cache_number: offset(offset_of!(NumericStringCacheEntry, number)),
         large_numeric_string_cache_string: offset(offset_of!(NumericStringCacheEntry, string)),
         environment_outer: offset(offset_of!(Environment, outer)),
+        native_function_realm: offset(offset_of!(NativeFunction, realm)),
+        realm_random_number_generator_state: offset(offset_of!(Realm, random_number_generator_state)),
         environment_declarative: offset(offset_of!(Environment, declarative)),
         module_environment_class: core::ptr::from_ref(ModuleEnvironment::CLASS) as u64,
         array_iterator_class: core::ptr::from_ref(ArrayIterator::CLASS) as u64,
@@ -280,6 +285,7 @@ fn runtime_layout() -> RuntimeLayout {
         array_iterator_kind: offset(offset_of!(ArrayIterator, iteration_kind)),
         array_iterator_kind_value: PropertyKind::Value as u8,
         generator_object_class: core::ptr::from_ref(GeneratorObject::CLASS) as u64,
+        proxy_object_class: core::ptr::from_ref(ProxyObject::CLASS) as u64,
         generator_object_pending_completion_value: offset(offset_of!(GeneratorObject, pending_completion_value)),
         generator_object_pending_completion_type: offset(offset_of!(GeneratorObject, pending_completion_type)),
         declarative_environment_binding_values_size: offset(offset_of!(DeclarativeEnvironment, binding_count)),

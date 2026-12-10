@@ -12,7 +12,6 @@ use ak::Utf16StringUnits;
 use super::microsyntaxes::Dimension;
 use super::microsyntaxes::code_units;
 use super::microsyntaxes::is_ascii_digit;
-use super::microsyntaxes::is_ascii_whitespace;
 use super::microsyntaxes::parse_dimension_value;
 use super::microsyntaxes::parse_integer;
 use super::microsyntaxes::parse_legacy_color_value;
@@ -47,6 +46,7 @@ use crate::dom::element_steps::PresentationalHints;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::strings::StringField;
 use crate::dom::strings::units_equal_ascii;
+use libwebcommon_rust::infra::character_types::is_ascii_whitespace;
 
 /// The attributes of `element`, each as its qualified name and its value.
 pub(crate) fn attributes(
@@ -681,6 +681,25 @@ fn table_col_presentational_hints(element: Element<'_>, hints: &mut Presentation
         {
             hints.set(property_id::WIDTH, dimension_value(width));
         }
+    }
+}
+
+pub(crate) const TEXT_AREA: ElementSteps = ElementSteps {
+    is_presentational_hint: Some(|_, name| units_equal_ascii(name, "wrap")),
+    presentational_hints: Some(text_area_presentational_hints),
+    ..ElementSteps::NONE
+};
+
+fn text_area_presentational_hints(element: Element<'_>, hints: &mut PresentationalHints) {
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-textarea-element-2
+    // For historical reasons, if the element has a wrap attribute whose value is an ASCII case-insensitive match
+    // for the string "off", then the user agent is expected to treat the attribute as a presentational hint setting
+    // the element's 'white-space' property to 'pre'.
+    if attribute(element, "wrap").is_some_and(|wrap| equals_ignoring_case(wrap.units(), "off")) {
+        let pre = b"pre".map(u16::from);
+        let value = parse_attribute_as_css_value(in_quirks_mode(element), property_id::WHITE_SPACE, &pre)
+            .expect("pre is a valid white-space value");
+        hints.set(property_id::WHITE_SPACE, value);
     }
 }
 

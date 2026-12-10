@@ -10,11 +10,13 @@ use ak::Utf16String;
 use libweb_rust::dom::bindings::{self as dom_bindings, CloneNodeError, HookException, NodesOrStringsMethod, TreeLink};
 use libweb_rust::dom::node::NodeCell;
 
+use crate::bindings::conversions::{CppInterface, UsvString};
 use crate::bindings::dom_node::{
     DomNode, NodeOrDOMString, check_validity, dom_exception, hook_exception, insert_nodes_or_strings,
     validity_exception,
 };
 use crate::bindings::{CallContext, WebIdlResult};
+use crate::dom::document_or_shadow_root::{NodeObject, node_object};
 
 /// https://dom.spec.whatwg.org/#dom-node-nodetype
 #[inline(always)]
@@ -62,6 +64,13 @@ pub(crate) struct GetRootNodeOptions {
 #[inline(always)]
 pub(crate) fn parent_node(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Option<DomNode>> {
     Ok(tree_link(this, TreeLink::Parent))
+}
+
+/// https://dom.spec.whatwg.org/#dom-node-childnodes
+pub(crate) fn child_nodes(this: &DomNode, cx: &mut CallContext) -> WebIdlResult<CppInterface> {
+    // The childNodes getter steps are to return a NodeList rooted at this matching only children.
+    // NB: A node keeps the NodeList it returns in its C++ rare data, and so returns the same one each time.
+    Ok(node_object(this, cx, NodeObject::ChildNodes).expect("a node keeps its child nodes list"))
 }
 
 /// https://dom.spec.whatwg.org/#dom-node-firstchild
@@ -331,31 +340,55 @@ pub(crate) fn remove_child(this: &DomNode, _: &mut CallContext, child: DomNode) 
 }
 
 /// https://dom.spec.whatwg.org/#dom-parentnode-prepend
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn prepend(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::Prepend, &nodes)
 }
 
 /// https://dom.spec.whatwg.org/#dom-parentnode-append
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn append(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::Append, &nodes)
 }
 
 /// https://dom.spec.whatwg.org/#dom-parentnode-replacechildren
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn replace_children(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::ReplaceChildren, &nodes)
 }
 
 /// https://dom.spec.whatwg.org/#dom-childnode-before
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn before(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::Before, &nodes)
 }
 
 /// https://dom.spec.whatwg.org/#dom-childnode-after
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn after(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::After, &nodes)
 }
 
 /// https://dom.spec.whatwg.org/#dom-childnode-replacewith
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(gc_container_on_stack, reason = "the arguments of the call keep the nodes alive")
+)]
 pub(crate) fn replace_with(this: &DomNode, _: &mut CallContext, nodes: Vec<NodeOrDOMString>) -> WebIdlResult<()> {
     insert_nodes_or_strings(this, NodesOrStringsMethod::ReplaceWith, &nodes)
 }
@@ -366,4 +399,16 @@ pub(crate) fn remove(this: &DomNode, _: &mut CallContext) -> WebIdlResult<()> {
     // SAFETY: The node is live, and the bindings run on the main thread.
     unsafe { dom_bindings::remove_from_parent(this.cell()) };
     Ok(())
+}
+
+unsafe extern "C" {
+    fn web_dom_node_base_uri(node: *mut core::ffi::c_void) -> usize;
+}
+
+/// https://dom.spec.whatwg.org/#dom-node-baseuri
+pub(crate) fn base_uri(this: &DomNode, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    // NB: C++ runs the steps, as the node document keeps its URLs there.
+    // SAFETY: The node is live, and LibWeb hands over the serialized URL, which is ASCII.
+    let base_url = unsafe { Utf16String::from_raw_owned(web_dom_node_base_uri(this.as_ptr())) };
+    Ok(UsvString::from_ascii_string(base_url))
 }

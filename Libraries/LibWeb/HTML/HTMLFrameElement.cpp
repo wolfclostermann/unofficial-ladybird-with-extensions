@@ -19,7 +19,7 @@ namespace Web::HTML {
 
 static GC::Ref<DOM::Event> create_event_for_element(HTMLElement& element, Utf16FlyString const& event_name)
 {
-    return DOM::Event::create(event_name, HighResolutionTime::current_high_resolution_time(relevant_global_object(element)));
+    return DOM::Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(element)));
 }
 
 HTMLFrameElement::HTMLFrameElement(DOM::RustMadePrefix prefix)
@@ -67,7 +67,7 @@ void HTMLFrameElement::attribute_changed(Utf16FlyString const& name, Optional<Ut
 
     if (first_is_one_of(name, HTML::AttributeNames::frameborder, HTML::AttributeNames::bordercolor)) {
         if (auto* frameset = as_if<HTMLFrameSetElement>(parent()))
-            frameset->layout_data_changed();
+            DOM::RustFFI::rust_html_frameset_element_layout_data_changed(frameset);
     }
 }
 

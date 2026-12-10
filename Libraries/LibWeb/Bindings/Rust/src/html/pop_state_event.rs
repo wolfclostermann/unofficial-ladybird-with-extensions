@@ -11,14 +11,15 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
+use libjs_rust::api::{Trace, Value, Vm};
 
-use crate::bindings::event_target::CppEvent;
-use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
+use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
 use crate::bindings::lent_string::LentUtf16FlyString;
 use crate::bindings::world_safe_value::WorldSafeValue;
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::dom::event::EventInit;
+use crate::html::history::history_state;
 
 /// The dictionary PopStateEventInit of HTML/PopStateEvent.idl.
 pub(crate) struct PopStateEventInit {
@@ -45,40 +46,22 @@ impl Wrappable for PopStateEvent {
 impl PopStateEvent {
     pub(crate) fn create(
         vm: &Vm,
-        realm: Gc<Realm>,
+        time_stamp: f64,
         event_name: &Utf16String,
         event_init: PopStateEventInit,
     ) -> Ref<PopStateEvent> {
-        let state = WorldSafeValue::new(vm, event_init.state);
-        Self::create_with_state(
-            vm,
-            realm,
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
             event_name,
-            &event_init.parent,
-            state,
-            event_init.has_ua_visual_transition,
-        )
-    }
-
-    fn create_with_state(
-        vm: &Vm,
-        realm: Gc<Realm>,
-        event_name: &Utf16String,
-        event_init: &EventInit,
-        state: WorldSafeValue,
-        has_ua_visual_transition: bool,
-    ) -> Ref<PopStateEvent> {
-        let event = CppEvent::create_for_owner(
-            realm,
-            event_name,
-            event_init.bubbles,
-            event_init.cancelable,
-            event_init.composed,
+            event_init.parent.bubbles,
+            event_init.parent.cancelable,
+            event_init.parent.composed,
         );
+        let state = WorldSafeValue::new(vm, event_init.state);
         let object = allocate(vm, |_| PopStateEvent {
             event,
             state,
-            has_ua_visual_transition,
+            has_ua_visual_transition: event_init.has_ua_visual_transition,
         });
         object.event.set_owner(object);
         object
@@ -89,7 +72,12 @@ impl PopStateEvent {
         r#type: Utf16String,
         event_init_dict: PopStateEventInit,
     ) -> WebIdlResult<Ref<PopStateEvent>> {
-        Ok(Self::create(cx.vm(), cx.realm(), &r#type, event_init_dict))
+        Ok(Self::create(
+            cx.vm(),
+            current_high_resolution_time(cx.realm()),
+            &r#type,
+            event_init_dict,
+        ))
     }
 
     pub(crate) fn event(&self) -> &CppEvent {
@@ -107,24 +95,26 @@ impl PopStateEvent {
     }
 }
 
-/// The Event of a new trusted PopStateEvent in the realm, for the implementation to fire, whose state is the value and
-/// the Bindings::WorldSafeValueState, which may be null, of a C++ Bindings::WorldSafeValue.
+/// The Event of a new trusted PopStateEvent in the realm, with the state attribute initialized to the history object's
+/// state, for the implementation to fire.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_pop_state_event_create(
-    vm: &Vm,
-    realm: Gc<Realm>,
+    time_stamp: f64,
     r#type: LentUtf16FlyString<'_>,
-    state: Value,
-    world_safe_value_state: Option<NonNull<c_void>>,
+    history: &InterfaceCell,
 ) -> *mut c_void {
-    let event_init = EventInit {
-        bubbles: false,
-        cancelable: false,
-        composed: false,
+    let state = history_state(history);
+    let vm = Vm::of_this_thread();
+    let event_init = PopStateEventInit {
+        parent: EventInit {
+            bubbles: false,
+            cancelable: false,
+            composed: false,
+        },
+        state,
+        has_ua_visual_transition: false,
     };
-    // SAFETY: C++ passes the state of the WorldSafeValue whose value this is, which keeps it alive.
-    let state = unsafe { WorldSafeValue::from_cpp(state, world_safe_value_state) };
     let r#type: Utf16String = r#type.to_utf16_fly_string().into();
-    let event = PopStateEvent::create_with_state(vm, realm, &r#type, &event_init, state, false);
+    let event = PopStateEvent::create(vm, time_stamp, &r#type, event_init);
     event.event().as_ptr()
 }

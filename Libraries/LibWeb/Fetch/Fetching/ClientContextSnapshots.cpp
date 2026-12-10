@@ -91,7 +91,7 @@ static Optional<URL::URL> referrer_source_of_client(HTML::SerializedEnvironmentS
 static Optional<URL::URL> referrer_source_of_client(HTML::EnvironmentSettingsObject& environment)
 {
     // 2. If environment’s global object is a Window object, then
-    if (auto const* window = HTML::window_from_global_object(environment.global_object())) {
+    if (auto const* window = Bindings::window_from_global_object(environment.global_object())) {
         // 1. Let document be the associated Document of environment’s global object.
         auto const& document = window->associated_document();
 
@@ -117,7 +117,7 @@ static bool is_one_of_the_pages_of_the_browser(DOM::Document const& document)
 
 bool is_part_of_the_browser(HTML::EnvironmentSettingsObject const& client)
 {
-    if (auto const* window = HTML::window_from_global_object(client.global_object()))
+    if (auto const* window = as_if<HTML::Window>(client.global_object_impl()))
         return is_one_of_the_pages_of_the_browser(window->associated_document());
     if (auto const* worker_settings = as_if<HTML::WorkerEnvironmentSettingsObject>(client))
         return worker_settings->outside_settings_is_part_of_the_browser();
@@ -129,7 +129,7 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
     using Context = Infrastructure::ClientContext;
 
     auto& global = client.global_object();
-    auto const* window = HTML::window_from_global_object(global);
+    auto const* window = Bindings::window_from_global_object(global);
     auto global_kind = Context::GlobalKind::Other;
     if (window)
         global_kind = Context::GlobalKind::Window;

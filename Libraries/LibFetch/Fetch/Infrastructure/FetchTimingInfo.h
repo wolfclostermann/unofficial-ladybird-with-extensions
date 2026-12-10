@@ -11,11 +11,17 @@
 #include <AK/String.h>
 #include <AK/Vector.h>
 #include <LibFetch/Export.h>
-#include <LibFetch/Fetch/Engine/FetchTimingSeed.h>
 #include <LibRequests/Forward.h>
+#include <LibWebCommon/Fetch/Engine/FetchTimingSeed.h>
 #include <LibWebCommon/Fetch/Infrastructure/ConnectionTimingInfo.h>
 #include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
 #include <LibWebCommon/HighResolutionTime/DOMHighResTimeStamp.h>
+
+namespace Web::HTML {
+
+struct NavigationFetchTimingInfoDescriptor;
+
+}
 
 namespace Web::Fetch::Infrastructure {
 
@@ -137,5 +143,7 @@ private:
 };
 
 FETCH_API NonnullRefPtr<FetchTimingInfo> create_opaque_timing_info(FetchTimingInfo const& timing_info);
+
+FETCH_API HTML::NavigationFetchTimingInfoDescriptor create_navigation_fetch_timing_info_descriptor(FetchTimingInfo const&);
 
 }

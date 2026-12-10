@@ -20,12 +20,15 @@ from Generators.libweb_bindings.rust_bindings import interface_name_values
 from Generators.libweb_bindings.rust_bindings import is_implemented_in_rust
 from Generators.libweb_bindings.rust_bindings import write_ensure_web_prototype_declaration
 from Generators.libweb_bindings.rust_bindings import write_ensure_web_prototype_implementation
+from Generators.libweb_bindings.rust_types import legacy_factory_function
+from Generators.libweb_bindings.rust_types import rust_legacy_factory_function_entry_point
 from Generators.libweb_bindings.wrappers import create_wrapper_function_name
 from Generators.libweb_bindings.wrappers import interface_needs_wrapper as wrapper_interface_needs_wrapper
+from Generators.libweb_bindings.wrappers import wrapper_host_class_name
+from Generators.libweb_bindings.wrappers import wrapper_is_only_created_with_kept_shape
 from Utils.utils import title_case_to_snake_case
 from Utils.webidl_parser import Interface
 from Utils.webidl_parser import Module
-from Utils.webidl_parser import Parser
 
 ALL_WORKERS_EXPOSURE = {
     "DedicatedWorker",
@@ -74,7 +77,7 @@ class InterfaceSets:
 @dataclass
 class LegacyConstructor:
     name: str
-    constructor_class: str
+    entry_point: str
     length: int
 
 
@@ -182,24 +185,18 @@ def interface_prototype_host_class(interface: Interface) -> str:
 
 
 def interface_constructor_host_class(name: str, metadata_variable: str) -> str:
-    return f'JS::make_host_class(JS_HOST_CLASS_FUNCTION, "{name}"sv, &interface_constructor_parent_host_class, &interface_constructor_hooks, &{metadata_variable}, JS_HOST_CLASS_HAS_CONSTRUCTOR)'
+    return f'JS::make_host_class(JS_HOST_CLASS_FUNCTION, "{name}"sv, &interface_constructor_parent_host_class, &web_bindings_interface_object_hooks, &{metadata_variable}, JS_HOST_CLASS_HAS_CONSTRUCTOR)'
 
 
 def lookup_legacy_constructor(interface: Interface) -> Optional[LegacyConstructor]:
-    legacy_factory_function = interface.extended_attributes.get("LegacyFactoryFunction")
-    if not legacy_factory_function:
+    legacy_factory = legacy_factory_function(interface)
+    if legacy_factory is None:
         return None
 
-    name, opening_parenthesis, rest_of_argument_list = legacy_factory_function.partition("(")
-    parameters = []
-    if opening_parenthesis:
-        argument_list = opening_parenthesis + rest_of_argument_list
-        parameters = Parser(interface.path, argument_list).parse_parenthesized_parameters()
-
-    constructor_name = name.strip()
+    name, parameters = legacy_factory
     return LegacyConstructor(
-        name=constructor_name,
-        constructor_class=f"{constructor_name}Constructor",
+        name=name,
+        entry_point=rust_legacy_factory_function_entry_point(name),
         length=parameter_list_length(parameters),
     )
 
@@ -260,10 +257,6 @@ def write_intrinsic_definitions_implementation(
     for interface in interface_sets.intrinsics:
         out.write(f"#include <LibWeb/Bindings/{interface.implemented_name}.h>\n")
 
-        legacy_constructor = lookup_legacy_constructor(interface)
-        if legacy_constructor is not None:
-            out.write(f"#include <LibWeb/Bindings/{legacy_constructor.constructor_class}.h>\n")
-
     out.write(
         """
 namespace Web::Bindings {
@@ -288,7 +281,7 @@ bool is_exposed(InterfaceName name, JS::Realm const& realm)
     auto const& global_object = realm.global_object();
 
     // 1. If construct’s exposure set is not *, and realm.[[GlobalObject]] does not implement an interface that is in construct’s exposure set, then return false.
-    if (HTML::window_from_global_object(global_object)) {
+    if (impl_from<HTML::Window>(&global_object)) {
        if (!is_window_exposed(name))
            return false;
     } else if (impl_from<HTML::DedicatedWorkerGlobalScope>(&global_object)) {
@@ -486,12 +479,12 @@ def write_global_exposed_switch(out: TextIO, global_name: str, interfaces: List[
 def write_namespace_creation(out: TextIO, interface: Interface, interfaces: List[Interface]) -> None:
     out.write(
         f"""template<>
-void Intrinsics::create_web_namespace<{interface.namespace_class}>(JS::Realm& realm)
+void create_web_namespace<{interface.namespace_class}>(JS::Realm& realm)
 {{
     // https://webidl.spec.whatwg.org/#namespace-object
     auto namespace_object = JS::Object::create(realm, realm.intrinsics().object_prototype());
     {interface.namespace_class}::initialize(realm, namespace_object);
-    m_namespaces.set("{interface.name}"_utf16_fly_string, namespace_object);
+    remember_intrinsic(realm, IntrinsicKind::Namespace, "{interface.name}"_utf16_fly_string, *namespace_object);
 
     [[maybe_unused]] static constexpr u8 attr = JS::Attribute::Writable | JS::Attribute::Configurable;
 """
@@ -512,30 +505,42 @@ void Intrinsics::create_web_namespace<{interface.namespace_class}>(JS::Realm& re
     )
 
 
+def create_interface_objects_call(interface: Interface) -> str:
+    return f"""    web_bindings_create_interface_prototype_object_and_interface_object(&realm, metadata.prototype_host_class, metadata.constructor_host_class,
+        "{interface.name}"_utf16_fly_string.raw_identity(), "{interface.namespaced_name}"_utf16_fly_string.raw_identity(),
+        [](void* realm, JSObject* prototype) {{ {interface.prototype_class}::initialize(*static_cast<JS::Realm*>(realm), *JS::HostABI::object_from_abi(prototype)); }},
+        [](void* realm, JSObject* constructor) {{ {interface.constructor_class}::initialize(*static_cast<JS::Realm*>(realm), static_cast<JS::NativeFunction&>(*JS::HostABI::object_from_abi(constructor))); }});
+"""
+
+
+# FIXME: The Rust bindings create the interface prototype objects and the interface objects of the interfaces
+#        implemented in Rust when this generated C++ asks them to, and set them up through the initialize functions
+#        of its generated classes.
 def write_interface_creation(out: TextIO, interface: Interface) -> None:
     if interface.is_callback_interface:
         out.write(
             f"""template<>
-WEB_API void Intrinsics::create_web_prototype_and_constructor<{interface.prototype_class}>(JS::Realm& realm)
+WEB_API void create_web_prototype_and_constructor<{interface.prototype_class}>(JS::Realm& realm)
 {{
     static constexpr InterfaceObjectMetadata metadata {{
         .namespaced_name = "{interface.namespaced_name}"sv,
-        .utf16_name = "{interface.name}"sv,
-        .utf16_namespaced_name = "{interface.namespaced_name}"sv,
-        .initialize_constructor = &{interface.constructor_class}::initialize,
-        .initialize_prototype = &{interface.prototype_class}::initialize,
         .prototype_host_class = {interface_prototype_host_class(interface)},
         .constructor_host_class = {interface_constructor_host_class(interface.name, "metadata")},
     }};
-    create_web_prototype_and_constructor(realm, metadata);
-}}
+{create_interface_objects_call(interface)}}}
 """
         )
         return
 
+    legacy_constructor = lookup_legacy_constructor(interface)
+    if legacy_constructor is not None:
+        out.write(
+            f'extern "C" JSCompletion {legacy_constructor.entry_point}(JSObject* constructor, JSObject* new_target);\n\n'
+        )
+
     out.write(
         f"""template<>
-WEB_API void Intrinsics::create_web_prototype_and_constructor<{interface.prototype_class}>(JS::Realm& realm)
+WEB_API void create_web_prototype_and_constructor<{interface.prototype_class}>(JS::Realm& realm)
 {{
 """
     )
@@ -543,10 +548,6 @@ WEB_API void Intrinsics::create_web_prototype_and_constructor<{interface.prototy
     out.write(
         f"""    static constexpr InterfaceObjectMetadata metadata {{
         .namespaced_name = "{interface.namespaced_name}"sv,
-        .utf16_name = "{interface.name}"sv,
-        .utf16_namespaced_name = "{interface.namespaced_name}"sv,
-        .initialize_constructor = &{interface.constructor_class}::initialize,
-        .initialize_prototype = &{interface.prototype_class}::initialize,
         .construct = &{interface.constructor_class}::construct,
         .prototype_host_class = {interface_prototype_host_class(interface)},
         .constructor_host_class = {interface_constructor_host_class(interface.name, "metadata")},
@@ -559,27 +560,25 @@ WEB_API void Intrinsics::create_web_prototype_and_constructor<{interface.prototy
     if interface_supports_named_properties(interface):
         out.write(
             f"""    auto named_properties_object = {create_named_properties_object_function_name(interface)}(realm);
-    m_prototypes.set("{named_properties_object_name(interface)}"_utf16_fly_string, named_properties_object);
+    remember_intrinsic(realm, IntrinsicKind::Prototype, "{named_properties_object_name(interface)}"_utf16_fly_string, *named_properties_object);
 """
         )
 
-    out.write("    create_web_prototype_and_constructor(realm, metadata);\n")
+    out.write(create_interface_objects_call(interface))
 
     legacy_constructor = lookup_legacy_constructor(interface)
     if legacy_constructor is not None:
+        # NB: The Rust bindings convert the arguments and run the steps, see write_rust_legacy_factory_function().
         out.write(
             f"""
     // https://webidl.spec.whatwg.org/#legacy-factory-functions
     static constexpr InterfaceObjectMetadata legacy_factory_function_metadata {{
         .namespaced_name = "{legacy_constructor.name}"sv,
-        .utf16_name = "{legacy_constructor.name}"sv,
-        .utf16_namespaced_name = "{legacy_constructor.name}"sv,
-        .ensure_interface_prototype_object = [](JS::Realm& realm) -> JS::Object& {{ return Web::Bindings::ensure_web_prototype<{interface.prototype_class}>(realm, "{interface.namespaced_name}"_utf16_fly_string); }},
-        .construct = &{legacy_constructor.constructor_class}::construct,
-        .function_length = {legacy_constructor.length},
+        .construct = &{legacy_constructor.entry_point},
         .constructor_host_class = {interface_constructor_host_class(legacy_constructor.name, "legacy_factory_function_metadata")},
     }};
-    create_legacy_factory_function(realm, legacy_factory_function_metadata);
+    auto& legacy_factory_function_prototype = Web::Bindings::ensure_web_prototype<{interface.prototype_class}>(realm, "{interface.namespaced_name}"_utf16_fly_string);
+    web_bindings_create_legacy_factory_function(&realm, legacy_factory_function_metadata.constructor_host_class, "{legacy_constructor.name}"_utf16_fly_string.raw_identity(), {legacy_constructor.length}, JS::HostABI::object_to_abi(&legacy_factory_function_prototype));
 """
         )
 
@@ -601,11 +600,11 @@ def write_iterator_prototype_creation(out: TextIO, interface: Interface) -> None
     for iterator_name, parent_prototype_intrinsic in iterator_prototypes:
         out.write(
             f"""template<>
-WEB_API void Intrinsics::create_web_prototype_and_constructor<{iterator_name}Prototype>(JS::Realm& realm)
+WEB_API void create_web_prototype_and_constructor<{iterator_name}Prototype>(JS::Realm& realm)
 {{
     auto prototype = JS::Object::create(realm, realm.intrinsics().{parent_prototype_intrinsic}());
     {iterator_name}Prototype::initialize(realm, prototype);
-    m_prototypes.set("{iterator_name}"_utf16_fly_string, prototype);
+    remember_intrinsic(realm, IntrinsicKind::Prototype, "{iterator_name}"_utf16_fly_string, *prototype);
 }}
 """
         )
@@ -785,7 +784,9 @@ def interface_inherits_from(
     return False
 
 
-def write_wrapper_factory_implementation(out: TextIO, interface_sets: InterfaceSets) -> None:
+def write_wrapper_factory_implementation(
+    out: TextIO, interface_sets: InterfaceSets, context: GenerationContext
+) -> None:
     # NB: The implementation of an interface implemented in Rust is not a Wrappable, so it never reaches the factory.
     interfaces = [
         interface
@@ -796,7 +797,6 @@ def write_wrapper_factory_implementation(out: TextIO, interface_sets: InterfaceS
         """#include <AK/Assertions.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibWeb/DOM/BindingsGlue.h>
-#include <LibWeb/Fetch/BindingsGlue.h>
 #include <LibWeb/HTML/BindingsGlue.h>
 #include <LibWeb/Bindings/PlatformObject.h>
 #include <LibWeb/Bindings/Wrappable.h>
@@ -811,8 +811,96 @@ def write_wrapper_factory_implementation(out: TextIO, interface_sets: InterfaceS
         """
 namespace Web::Bindings {
 
+using CreateWrapperFunction = GC::Ref<JS::HostObject> (*)(JS::Realm&, GC::Ref<Wrappable>);
+using NodeWrapperCreators = Array<CreateWrapperFunction, DOM::node_class_id_count>;
+
+// Makes the function that creates the wrapper of a node of the class Implementation the one for its class id, if
+// Implementation is a class of nodes whose interface_name() is `interface_name`, so that the function is the one that
+// the switch in create_wrapper_for_wrappable() would pick for such a node.
+template<typename Implementation, InterfaceName interface_name, auto create_wrapper>
+static constexpr void add_node_wrapper_creator(NodeWrapperCreators& creators)
+{
+    if constexpr (DOM::HasNodeClassId<Implementation> && requires { Implementation::s_interface_name; }) {
+        if constexpr (Implementation::s_interface_name == interface_name) {
+            creators[to_underlying(DOM::NodeClassTraits<Implementation>::id)] = [](JS::Realm& realm, GC::Ref<Wrappable> wrappable) {
+                return create_wrapper(realm, GC::Ref { static_cast<Implementation&>(*wrappable) });
+            };
+        }
+    }
+}
+
+// The function that creates the wrapper of a node, by the id of the node's class, or null for a class whose nodes the
+// switch in create_wrapper_for_wrappable() handles.
+static constexpr NodeWrapperCreators node_wrapper_creators = [] {
+    NodeWrapperCreators creators {};
+"""
+    )
+
+    for interface in interfaces:
+        out.write(
+            f"    add_node_wrapper_creator<{fully_qualified_name_for_interface(interface)}, InterfaceName::{interface.name}, &{create_wrapper_function_name(interface)}>(creators);\n"
+        )
+
+    out.write(
+        """    return creators;
+}();
+
+// The interface and the host class of the wrappers of the nodes of a class, by class id, for a class whose wrappers are
+// created with nothing beyond the shape that the realm keeps for the wrappers of the interface, once it keeps one. The
+// entries of any other class are 0 and null.
+// OPTIMIZATION: The Rust bindings then create the wrapper of such a node themselves, without a call into C++, see
+//               create_wrapper() in Libraries/LibWeb/Bindings/Rust/src/bindings/wrapper.rs.
+extern "C" WEB_API Array<u16, DOM::node_class_id_count> const web_bindings_node_wrapper_interface_names;
+extern "C" WEB_API Array<JSHostClass const*, DOM::node_class_id_count> const web_bindings_node_wrapper_host_classes;
+
+struct NodeWrapperClasses {
+    Array<u16, DOM::node_class_id_count> interface_names {};
+    Array<JSHostClass const*, DOM::node_class_id_count> host_classes {};
+};
+
+// Makes the interface and the host class of the wrappers of nodes of the class Implementation the ones for its class
+// id, under the same condition as add_node_wrapper_creator().
+template<typename Implementation, InterfaceName interface_name>
+static constexpr void add_node_wrapper_class(NodeWrapperClasses& classes, JSHostClass const& host_class)
+{
+    if constexpr (DOM::HasNodeClassId<Implementation> && requires { Implementation::s_interface_name; }) {
+        if constexpr (Implementation::s_interface_name == interface_name) {
+            auto index = to_underlying(DOM::NodeClassTraits<Implementation>::id);
+            classes.interface_names[index] = to_underlying(interface_name);
+            classes.host_classes[index] = &host_class;
+        }
+    }
+}
+
+static constexpr NodeWrapperClasses node_wrapper_classes = [] {
+    NodeWrapperClasses classes {};
+"""
+    )
+
+    for interface in interfaces:
+        if not wrapper_is_only_created_with_kept_shape(context, interface):
+            continue
+        out.write(
+            f"    add_node_wrapper_class<{fully_qualified_name_for_interface(interface)}, InterfaceName::{interface.name}>(classes, {wrapper_host_class_name(interface)});\n"
+        )
+
+    out.write(
+        """    return classes;
+}();
+
+constinit Array<u16, DOM::node_class_id_count> const web_bindings_node_wrapper_interface_names = node_wrapper_classes.interface_names;
+constinit Array<JSHostClass const*, DOM::node_class_id_count> const web_bindings_node_wrapper_host_classes = node_wrapper_classes.host_classes;
+
 GC::Ref<JS::HostObject> create_wrapper_for_wrappable(JS::Realm& realm, GC::Ref<Wrappable> wrappable)
 {
+    // OPTIMIZATION: The id of a node's class gives the function that creates its wrapper without a virtual call.
+    // NB: An object that is no node can keep an id of its own where a node keeps its class id, as a range does, which
+    //     is past the class ids.
+    if (auto index = to_underlying(wrappable->node_class_id()); index < node_wrapper_creators.size()) {
+        if (auto create_wrapper = node_wrapper_creators[index])
+            return create_wrapper(realm, wrappable);
+    }
+
     switch (wrappable->interface_name()) {
 """
     )

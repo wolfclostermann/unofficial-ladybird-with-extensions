@@ -3201,7 +3201,7 @@ impl<'pass> GridFormattingContext<'pass> {
             )
         };
         let content = self.block_size_contribution_with_aspect_ratio_minimum(item, axis, content);
-        self.clamp_contribution(item, axis, content, maximum)
+        self.clamp_contribution(item, axis, content, maximum, AvailableSize::MinContent)
     }
 
     fn max_content_contribution(&self, item: GridItem, axis: Axis) -> CssPixels {
@@ -3249,7 +3249,7 @@ impl<'pass> GridFormattingContext<'pass> {
             )
         };
         let content = self.block_size_contribution_with_aspect_ratio_minimum(item, axis, content);
-        self.clamp_contribution(item, axis, content, maximum)
+        self.clamp_contribution(item, axis, content, maximum, AvailableSize::MaxContent)
     }
 
     // https://drafts.csswg.org/css-sizing-3/#intrinsic-contribution
@@ -3269,9 +3269,47 @@ impl<'pass> GridFormattingContext<'pass> {
         self.add_outer_size(item, axis, inner_maximum)
     }
 
-    fn clamp_contribution(&self, item: GridItem, axis: Axis, content: CssPixels, maximum: CssPixels) -> CssPixels {
+    /// `contribution_space` is the space of the hypothetical float's containing block in the axis: min-content for the
+    /// min-content contribution, and max-content for the max-content contribution.
+    fn clamp_contribution(
+        &self,
+        item: GridItem,
+        axis: Axis,
+        content: CssPixels,
+        maximum: CssPixels,
+        contribution_space: AvailableSize,
+    ) -> CssPixels {
         let contribution = self.add_outer_size(item, axis, content).min(maximum);
-        if !self.minimum_size(item, axis).is_length_percentage() {
+        let minimum_size = self.minimum_size(item, axis);
+        // NB: An intrinsic minimum, such as min-width: max-content, is the item's own intrinsic size, so it applies to
+        //     the hypothetical float like a length does. A fit-content minimum fits the float's containing block.
+        //     A column-only subgrid's own layout doesn't use the columns it inherits, so it can't measure its row
+        //     minimum this way.
+        if minimum_size.is_intrinsic_sizing_constraint()
+            && (axis.is_column() || !self.grid_item_is_column_only_subgrid(item))
+        {
+            // https://drafts.csswg.org/css-sizing-3/#cyclic-percentage-contribution
+            // For the min size properties [...] a cyclic percentage is resolved against zero for determining intrinsic
+            // size contributions.
+            let mut available_space = self.item_available_space(item);
+            let mut constraints = self.intrinsic_contribution_constraints(item, axis);
+            if axis.is_column() {
+                available_space.inline_size = contribution_space;
+                constraints.percentage_basis_inline_size = Some(CssPixels::default());
+            } else {
+                available_space.block_size = contribution_space;
+                constraints.percentage_basis_block_size = Some(CssPixels::default());
+            }
+            let minimum = self.sizing().calculate_inner_size_for_property(
+                sizing_context::SizedBox::new(item.box_, &self.cells_of(item)),
+                axis.sizing_axis(),
+                axis.select(SizingProperty::MinWidth, SizingProperty::MinHeight),
+                available_space,
+                constraints,
+            );
+            return contribution.max(self.add_outer_size(item, axis, minimum));
+        }
+        if !minimum_size.is_length_percentage() {
             return contribution;
         }
         // https://drafts.csswg.org/css-sizing-3/#cyclic-percentage-contribution
@@ -5128,10 +5166,12 @@ impl<'pass> GridFormattingContext<'pass> {
         ) = Some(minimum);
         let collapsed = collapsed_gutters(self.axis_tracks(axis));
         let gap_count = collapsed.iter().filter(|&&collapse| !collapse).count();
-        // NB: The distributed space includes the gaps, which take their share or the gap, whichever is larger.
+        // https://drafts.csswg.org/css-align-3/#distribution-values
+        // The free space is what the tracks and the gaps leave, and each gap grows by its share of it.
+        let gap_sum = minimum * gap_count;
         let distributed_space = self
             .content_alignment(axis)
-            .distributed_space(container - track_sum, gap_count + 1);
+            .distributed_space(container - track_sum - gap_sum, gap_count + 1);
         let gaps = axis.select(&mut self.column_gaps, &mut self.row_gaps);
         let mut gaps_kept = 0;
         let mut widened = false;
@@ -5139,17 +5179,20 @@ impl<'pass> GridFormattingContext<'pass> {
             gap.base_size = if collapse {
                 CssPixels::default()
             } else {
-                let size = distributed_space.space_after(gaps_kept).max(minimum);
+                let share = distributed_space.space_after(gaps_kept);
                 gaps_kept += 1;
-                widened |= size > minimum;
-                size
+                widened |= share > CssPixels::default();
+                minimum + share
             };
         }
         widened
     }
 
     fn used_container_block_size_for_second_row_layout(&self) -> CssPixels {
-        let mut block_size = self.automatic_content_block_size;
+        // NB: The rows of a container with size containment fill the size it takes as if it had no content.
+        let mut block_size =
+            formatting_context::size_containment_content_block_size(&NodeFacts::new(&self.run.pass, self.run.box_))
+                .unwrap_or(self.automatic_content_block_size);
         let available = self.container_available_space();
         let constraints = self.layout_input.as_ref().unwrap().containing_block_constraints;
         let style = self.container_style;
@@ -6253,6 +6296,11 @@ impl<'pass> GridFormattingContext<'pass> {
                 _ => alignment.container_start,
             }
         };
+        // NB: A safe alignment falls back to the start of the grid area where the child overflows it.
+        let static_position_safe_fallback = |child: Node, axis: Axis| {
+            let alignment = self.item_alignment_of(child, axis);
+            (alignment.safety == OverflowSafety::Safe).then_some(alignment.container_start)
+        };
         let (horizontal_axis, vertical_axis) = if self.grid_axes_are_transposed {
             (Axis::Row, Axis::Column)
         } else {
@@ -6271,6 +6319,8 @@ impl<'pass> GridFormattingContext<'pass> {
                     inline_alignment: static_position_alignment(child, horizontal_axis),
                     block_alignment: static_position_alignment(child, vertical_axis),
                     alignment_derives_from_own_computed_values: true,
+                    inline_safe_fallback: static_position_safe_fallback(child, horizontal_axis),
+                    block_safe_fallback: static_position_safe_fallback(child, vertical_axis),
                 };
                 // The grid area supplies both the containing block and the
                 // static position for the grid's own abspos children.
@@ -6784,9 +6834,7 @@ pub(crate) fn resolve_intrinsic_track_sizes(
             continue;
         }
         let dominated = |track: &Track| match phase {
-            FlexibleMinimumPhase::Intrinsic => {
-                available == AvailableSize::MaxContent || track.min_sizing.is_intrinsic(available)
-            }
+            FlexibleMinimumPhase::Intrinsic => track.min_sizing.is_intrinsic(available),
             FlexibleMinimumPhase::MinContent => track.min_sizing.is_min_content() || track.min_sizing.is_max_content(),
             FlexibleMinimumPhase::LimitedMaxContent => {
                 track.min_sizing.is_auto(available) || track.min_sizing.is_max_content()

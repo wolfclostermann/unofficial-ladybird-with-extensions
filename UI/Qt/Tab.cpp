@@ -15,14 +15,14 @@
 #include <LibWakeLock/DisplaySleepInhibitor.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebView/Application.h>
-#include <LibWebView/MicrophoneAuthorizer.h>
+#include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <UI/Qt/Application.h>
-#include <UI/Qt/ApplicationActions.h>
 #include <UI/Qt/BookmarkPopover.h>
+#include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/HubConnection.h>
@@ -107,6 +107,8 @@ static QIcon calendar_month_chevron_icon(QWidget const& widget, ChevronDirection
 }
 
 static constexpr int PRIVATE_SESSION_POPOVER_WIDTH = 320;
+// How long a tab that was not loaded keeps its favicon shrunk while it waits for its first load to start.
+static constexpr int LOAD_START_WAIT_FOR_SHRUNK_FAVICON_MS = 1000;
 
 // The page's zoom, with buttons to change it and a way back to the default.
 class ZoomPopover final : public Popover {
@@ -211,7 +213,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         .is_private = m_window->is_private(),
         .maximum_frames_per_second = m_window->refresh_rate(),
         .display_id = m_window->display_id(),
-        .screen_shows_high_dynamic_range = m_window->screen_shows_high_dynamic_range(),
+        .high_dynamic_range_headroom = m_window->high_dynamic_range_headroom(),
         .owner_view_id = {},
         .is_tab = true,
     };
@@ -254,17 +256,15 @@ void Tab::initialize(Optional<u64> hub_view_id)
     };
 
     // The star bookmarks the page, then shows the bookmark to name it or file it, rather than toggling it.
-    auto* bookmark_action = create_application_action(*m_location_edit, view().toggle_bookmark_action());
-    QObject::disconnect(bookmark_action, &QAction::triggered, nullptr, nullptr);
+    auto* bookmark_action = &view().toggle_bookmark_action();
     QObject::connect(bookmark_action, &QAction::triggered, this, [this] { show_bookmark_popover(); });
     m_location_edit->set_trailing_action(bookmark_action);
 
-    auto* zoom_level = create_application_action(*m_location_edit, view().reset_zoom_action(), IncludeActionIcon::No);
+    auto* zoom_level = &view().reset_zoom_action();
     m_location_edit->set_zoom_action(zoom_level);
 
     // The translate button shows the page's translation menu, rather than translating the page at once.
-    m_translate_action = create_application_action(*m_location_edit, view().translate_action());
-    m_location_edit->set_translate_action(m_translate_action);
+    m_location_edit->set_translate_action(&view().translate_action());
 
     view().on_performance_stats = [this](WebView::TabPerformanceStats const& stats) {
         m_performance_stats = stats;
@@ -274,7 +274,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_compositor_layers = layers;
     };
 
-    recreate_location_edit_icons();
+    view().update_action_icons();
     update_chrome_style();
 
     m_location_edit->on_site_settings_requested = [this] {
@@ -556,9 +556,32 @@ void Tab::initialize(Optional<u64> hub_view_id)
         }
         if (m_external_url_confirmation_dialog)
             m_external_url_confirmation_dialog->close();
+        if (m_paste_popover)
+            m_paste_popover->close();
         m_permission_prompts.ignore_all();
         if (m_passkey_popover)
             m_passkey_popover->abandon();
+    };
+
+    view().on_request_paste_confirmation = [this](Function<void(bool)> on_answer) {
+        if (!m_paste_popover)
+            m_paste_popover = new PastePopover(this);
+        m_paste_popover->close();
+        m_paste_popover->update_chrome_style(palette());
+        m_paste_popover->ask(AK::move(on_answer));
+        m_paste_popover->adjustSize();
+
+        auto anchor = view().mapFromGlobal(QCursor::pos());
+        if (!view().rect().contains(anchor))
+            anchor = QPoint(view().width() / 2, 0);
+        move_popover_below(*m_paste_popover, view(), PopoverAlignment::Leading, QRect(anchor, QSize(1, 1)));
+        m_paste_popover->show();
+        m_paste_popover->raise();
+    };
+
+    view().on_cancel_paste_confirmation = [this] {
+        if (m_paste_popover)
+            m_paste_popover->close();
     };
 
     view().on_request_external_url_confirmation = [this](auto const& url, auto const& initiator_origin, String const& handler_name, auto on_complete) {
@@ -613,9 +636,9 @@ void Tab::initialize(Optional<u64> hub_view_id)
         popover->on_device_chosen = [this, request](ByteString const& device_id) {
             view().did_choose_permission_prompt_device(request, device_id);
         };
-        popover->on_open_settings = [] {
-            if (auto* authorizer = Application::the().microphone_authorizer())
-                authorizer->open_system_settings();
+        popover->on_open_settings = [device = WebView::capture_device_of(request.name)] {
+            if (auto* authorizer = Application::the().capture_authorizer(); authorizer && device.has_value())
+                authorizer->open_system_settings(*device);
         };
         return popover;
     };
@@ -673,11 +696,11 @@ void Tab::initialize(Optional<u64> hub_view_id)
             break;
         case WebView::TabIndicator::UsingMicrophone:
             m_location_edit->set_microphone_in_use(visible);
-            emit microphone_in_use_changed();
+            emit capture_in_use_changed();
             break;
         case WebView::TabIndicator::UsingCamera:
-            // FIXME: Show the camera on the tab as well, as the microphone is.
             m_location_edit->set_camera_in_use(visible);
+            emit capture_in_use_changed();
             break;
         }
     };
@@ -909,8 +932,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     };
 
     view().on_find_in_page = [this](auto current_match_index, auto const& total_match_count) {
-        VERIFY(m_find_in_page);
-        m_find_in_page->update_result_label(current_match_index, total_match_count);
+        if (m_find_in_page)
+            m_find_in_page->update_result_label(current_match_index, total_match_count);
     };
 
     view().on_restore_window = [this]() {
@@ -946,6 +969,10 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_window->fullscreen_mode().exit(FullscreenMode::ExitInitiatedBy::WebContent, this);
     };
 
+    view().on_pointer_lock_notice = [this] {
+        m_window->did_change_pointer_lock(*this);
+    };
+
     view().on_screen_wake_lock_state_changed = [this](auto wake_lock_state) {
         set_screen_wake_lock_state(wake_lock_state);
     };
@@ -953,7 +980,12 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
 void Tab::create_tab_context_menu()
 {
-    auto& application = ApplicationActions::the();
+    // The application's reload action reloads the current tab, so this one is the tab's own, showing the same shortcuts.
+    auto* reload_tab_action = create_action(*this, "Reload"sv, [this]() {
+        if (is_loaded())
+            view().reload();
+    });
+    set_shortcut_hint(*reload_tab_action, *Application::the().reload_action());
 
     auto* duplicate_tab_action = new QAction("&Duplicate Tab", this);
     QObject::connect(duplicate_tab_action, &QAction::triggered, this, [this]() {
@@ -977,6 +1009,11 @@ void Tab::create_tab_context_menu()
     QObject::connect(mute_tab_action, &QAction::triggered, this, [this]() {
         if (is_loaded())
             view().toggle_page_mute_state();
+    });
+
+    auto* unload_tab_action = new QAction("&Unload Tab", this);
+    QObject::connect(unload_tab_action, &QAction::triggered, this, [this]() {
+        m_window->unload_tab(*this);
     });
 
     auto* move_to_new_window_action = new QAction("Move to New &Window", this);
@@ -1026,10 +1063,11 @@ void Tab::create_tab_context_menu()
     m_context_menu = new QMenu("Context menu", this);
     m_context_menu->addAction(new_tab_action);
     m_context_menu->addSeparator();
-    m_context_menu->addAction(create_application_action(*this, application.reload_action(), IncludeActionIcon::No));
+    m_context_menu->addAction(reload_tab_action);
     m_context_menu->addAction(duplicate_tab_action);
     m_context_menu->addAction(m_pin_tab_action);
     m_context_menu->addAction(mute_tab_action);
+    m_context_menu->addAction(unload_tab_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(move_to_new_window_action);
     m_context_menu->addAction(copy_link_action);
@@ -1040,15 +1078,28 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, close_following_tabs_action, mute_tab_action, move_to_new_window_action]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action]() {
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
 
-        // A tab that hasn't loaded has no page to mute yet.
+        // A tab that hasn't loaded has no page to reload or mute yet.
+        reload_tab_action->setEnabled(is_loaded());
         mute_tab_action->setEnabled(is_loaded());
         mute_tab_action->setText(is_loaded() && view().page_mute_state() == Web::HTML::MuteState::Muted ? "Un&mute Tab" : "&Mute Tab");
         move_to_new_window_action->setEnabled(m_window->tab_count() > 1);
+
+        // The process hosting the tab exits only once every tab it hosts is unloaded, so those tabs go together. A
+        // tab that the user sees, or one that can't be unloaded, keeps the process, so then unloading frees nothing.
+        auto other_view_ids = m_window->other_tabs_to_unload_with(*this);
+        unload_tab_action->setEnabled(other_view_ids.has_value());
+        auto other_tab_count = other_view_ids.has_value() ? other_view_ids->size() : 0;
+        if (other_tab_count == 0)
+            unload_tab_action->setText("&Unload Tab");
+        else if (other_tab_count == 1)
+            unload_tab_action->setText("&Unload This and 1 Other Tab from the Same Site");
+        else
+            unload_tab_action->setText(QString("&Unload This and %1 Other Tabs from the Same Site").arg(other_tab_count));
     });
 }
 
@@ -1057,6 +1108,10 @@ Tab::~Tab()
 {
     if (m_deferred_tab.has_value() && m_deferred_tab->discarded_tab_state_id.has_value())
         WebContentView::forget_state_of_discarded_tab(*m_deferred_tab->discarded_tab_state_id);
+    if (m_deferred_tab.has_value()) {
+        if (auto const* navigation = m_deferred_tab->first_load.get_pointer<Web::HTML::PreparedNavigationDescriptor>())
+            WebContentView::release_held_source_of_navigation(navigation->navigation_id);
+    }
     delete m_location_edit;
 }
 
@@ -1077,8 +1132,17 @@ void Tab::ensure_loaded()
     auto deferred_url = m_deferred_tab->url;
     auto history = AK::move(m_deferred_tab->history);
     auto discarded_tab_state_id = m_deferred_tab->discarded_tab_state_id;
+    auto first_load = AK::move(m_deferred_tab->first_load);
     initialize({});
     m_deferred_tab.clear();
+    m_favicon_shrunk_until_loaded = true;
+    // NB: The view tells that its load started only later. Should no load start by then, the favicon grows back.
+    QTimer::singleShot(LOAD_START_WAIT_FOR_SHRUNK_FAVICON_MS, this, [this] {
+        if (m_is_loading || !m_favicon_shrunk_until_loaded)
+            return;
+        m_favicon_shrunk_until_loaded = false;
+        emit loading_changed();
+    });
 
     if (discarded_tab_state_id.has_value())
         view().restore_state_of_discarded_tab(*discarded_tab_state_id);
@@ -1086,6 +1150,15 @@ void Tab::ensure_loaded()
     if (m_session_tab_id.has_value())
         view().set_session_tab_id(*m_session_tab_id);
     emit loaded();
+
+    if (auto* navigation = first_load.get_pointer<Web::HTML::PreparedNavigationDescriptor>()) {
+        view().load(AK::move(*navigation));
+        return;
+    }
+    if (auto* url = first_load.get_pointer<URL::URL>()) {
+        navigate(*url);
+        return;
+    }
 
     if (!history.has_value() && m_session_tab_id.has_value())
         history = m_window->session().load_tab_history(*m_session_tab_id);
@@ -1148,7 +1221,7 @@ void Tab::set_window(BrowserWindow& window)
     }
 
     m_window = &window;
-    recreate_location_edit_icons();
+    view().update_action_icons();
 
     // The tab's pages hold the geometry of the window that hosted them until now.
     m_view->set_window_position({ window.x(), window.y() });
@@ -1269,7 +1342,7 @@ void Tab::tab_settings_changed()
     if (!is_loaded())
         return;
 
-    recreate_location_edit_icons();
+    view().update_action_icons();
 }
 
 void Tab::config_variable_changed(WebView::ConfigVariableID variable)
@@ -1293,6 +1366,8 @@ qreal Tab::loading_ring_opacity() const
 
 qreal Tab::loading_favicon_shrink() const
 {
+    if (!is_loaded() || m_favicon_shrunk_until_loaded)
+        return 1;
     if (!m_is_loading)
         return loading_ring_opacity();
     auto elapsed = static_cast<qreal>(m_load_started_clock.elapsed());
@@ -1306,10 +1381,12 @@ void Tab::set_loading(bool is_loading)
 
     m_is_loading = is_loading;
     m_is_waiting_for_response = is_loading;
-    if (is_loading)
+    if (is_loading) {
         m_load_started_clock.start();
-    else
+    } else {
+        m_favicon_shrunk_until_loaded = false;
         m_load_finished_clock.start();
+    }
     emit loading_changed();
 }
 
@@ -1324,9 +1401,8 @@ void Tab::update_tab_icon()
 void Tab::open_file()
 {
     auto filename = QFileDialog::getOpenFileUrl(this, "Open file", QDir::homePath(), "All Files (*.*)");
-    if (filename.isValid()) {
-        navigate(ak_url_from_qurl(filename));
-    }
+    if (auto url = ak_url_from_qurl(filename); url.has_value())
+        navigate(url.release_value());
 }
 
 int Tab::tab_index()
@@ -1507,13 +1583,13 @@ bool Tab::event(QEvent* event)
 {
     if ((event->type() == QEvent::WindowActivate || event->type() == QEvent::WindowDeactivate) && is_loaded()) {
         // An inactive window's toolbar icons drop to the muted color.
-        recreate_location_edit_icons();
+        view().update_action_icons();
         update_permission_prompts();
     }
 
     if (event->type() == QEvent::PaletteChange && is_loaded()) {
         update_chrome_style();
-        recreate_location_edit_icons();
+        view().update_action_icons();
         if (m_is_loading)
             update_tab_icon();
         return QWidget::event(event);
@@ -1531,7 +1607,6 @@ bool Tab::eventFilter(QObject* watched, QEvent* event)
     if (watched == m_view && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) {
         if (m_find_in_page && m_find_in_page->isVisible())
             m_find_in_page->reposition();
-        m_window->reposition_page_cards();
     }
     if (watched == m_location_edit && event->type() == QEvent::DynamicPropertyChange && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "autocompleteOpen")
         m_view->set_suggestions_over_page(m_location_edit->property("autocompleteOpen").toBool());
@@ -1556,20 +1631,11 @@ void Tab::update_chrome_style()
     m_is_updating_chrome_style = false;
 }
 
-void Tab::recreate_location_edit_icons()
-{
-    if (auto* action = m_location_edit->trailing_action()) {
-        auto engaged = view().toggle_bookmark_action().engaged();
-        action->setIcon(create_chrome_icon(engaged ? ChromeIcon::StarFilled : ChromeIcon::Star, Theme::chrome_palette(*this), ChromeStyle::window_activity(*this)));
-    }
-    if (m_translate_action)
-        m_translate_action->setIcon(create_translate_icon(Theme::chrome_palette(*this), view().is_translated()));
-}
-
 void Tab::show_translation_menu()
 {
     if (!m_translation_menu) {
-        m_translation_menu = create_application_menu(*this, view().translation_menu());
+        m_translation_menu = new QMenu("Translation", this);
+        view().populate_translation_menu(*m_translation_menu);
         m_location_edit->follow_translation_menu(*m_translation_menu);
     }
     auto& button = m_location_edit->translate_button();
@@ -1608,7 +1674,12 @@ void Tab::show_bookmark_popover()
         if (auto page_title = view().title().to_utf8(); !page_title.is_empty())
             title = AK::move(page_title);
         m_location_edit->animate_trailing_action_change(LocationEdit::TrailingActionMotion::Pop, [&] {
-            store.add_bookmark(view().url(), AK::move(title), view().favicon_hash());
+            Application::bookmarks().add_bookmark({
+                .url = view().url(),
+                .title = AK::move(title),
+                .favicon_hash = view().favicon_hash(),
+                .favicon_is_site_fallback = view().favicon_is_root(),
+            });
         });
         bookmark = store.find_bookmark_by_url(view().url());
         just_added = BookmarkPopover::JustAdded::Yes;
@@ -1672,13 +1743,13 @@ void Tab::show_site_settings_popover()
             m_window->new_tab_from_url(URL::Parser::basic_parse("about:settings#permissions"sv).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
         };
         m_site_settings_popover->on_report_broken_site = [] {
-            ApplicationActions::the().report_website_issue_action().activate();
+            Application::the().report_website_issue_action()->trigger();
         };
         m_site_settings_popover->on_open_filter_lists = [this] {
             m_window->new_tab_from_url(URL::Parser::basic_parse("about:settings#blocking"sv).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
         };
         // A change reaches every page of the site at once, and the panel shows it right away. It applies to the site
-        // the panel was opened for: its menu runs a nested event loop, during which the tab may move on to another.
+        // the panel was opened for, as the tab may move on to another while a menu of the panel is open.
         m_site_settings_popover->on_permission_change = [this](Web::Permissions::PermissionName name, Optional<WebView::PermissionDecision> decision) {
             view().set_site_permission(*m_site_settings_popover_origin, name, decision);
             refresh_site_settings_popover();

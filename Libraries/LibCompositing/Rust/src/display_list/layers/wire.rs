@@ -1928,10 +1928,12 @@ mod tests {
         let window_server = WhatWindowServerShowsOfFrame {
             compositing: WindowServerCompositing {
                 shows_tiles_of_painted_layers: true,
+                shows_extended_range_tiles: false,
                 filters_what_is_below_layers: true,
             },
             can_show_media_of_layer: &|_| true,
             can_composite_effect_of_node: &|_| true,
+            can_precomposite_effect_of_node: &|_| false,
         };
         let caret_layers: Vec<LayerIndex> = (0..stack.layers.len())
             .map(LayerIndex)
@@ -1941,6 +1943,39 @@ mod tests {
         let shown_by_window_server = stack.layers_the_window_server_shows(&composite_offsets, &window_server);
         assert!(shown_by_window_server[stack.base_layer.0]);
         assert!(caret_layers.iter().all(|layer| shown_by_window_server[layer.0]));
+    }
+
+    #[test]
+    fn a_window_server_is_given_no_canvas_it_cannot_show_below_the_viewport() {
+        let (tree, _, contexts) = tree_with_document_scroller(&[]);
+        let document = contexts[0];
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(canvas(IntRect::new(100, 2000, 200, 100), 1), document)
+            .with(fill(IntRect::new(150, 2050, 200, 100), GREEN), document);
+        let stack = Page::of(tree, &list).planned().stack;
+        let composite_offsets = stack.composite_offsets(&[FloatPoint::default(); 4]);
+        let window_server = WhatWindowServerShowsOfFrame {
+            compositing: WindowServerCompositing {
+                shows_tiles_of_painted_layers: true,
+                shows_extended_range_tiles: false,
+                filters_what_is_below_layers: true,
+            },
+            can_show_media_of_layer: &|_| false,
+            can_composite_effect_of_node: &|_| true,
+            can_precomposite_effect_of_node: &|_| false,
+        };
+        assert_eq!(media_layer_count(&stack), 1);
+        let shown_by_window_server = stack.layers_the_window_server_shows(&composite_offsets, &window_server);
+        assert!(shown_by_window_server[stack.base_layer.0]);
+        let layers_above_base = stack
+            .layers
+            .iter()
+            .zip(&shown_by_window_server)
+            .skip(stack.base_layer.0 + 1);
+        for (layer, shown) in layers_above_base.filter(|(layer, _)| layer.may_hold_content) {
+            assert_eq!(*shown, !matches!(layer.content, LayerContent::Media { .. }));
+        }
     }
 
     fn read_as_consumers_do(page: &Page, frame_tree: &VisualContextTree, planned: &PlannedLayers, stack: &LayerStack) {
@@ -1968,16 +2003,20 @@ mod tests {
         stack.running_animations_can_show_within(|_| true, &composite_offsets, VIEWPORT);
         let window_server_compositing = WindowServerCompositing {
             shows_tiles_of_painted_layers: true,
+            shows_extended_range_tiles: false,
             filters_what_is_below_layers: true,
         };
-        stack.layers_the_window_server_shows(
-            &composite_offsets,
-            &WhatWindowServerShowsOfFrame {
-                compositing: window_server_compositing,
-                can_show_media_of_layer: &|_| true,
-                can_composite_effect_of_node: &|_| true,
-            },
-        );
+        for window_server_composites_effects in [true, false] {
+            stack.presentation_of_layers(
+                &composite_offsets,
+                &WhatWindowServerShowsOfFrame {
+                    compositing: window_server_compositing,
+                    can_show_media_of_layer: &|_| true,
+                    can_composite_effect_of_node: &|_| window_server_composites_effects,
+                    can_precomposite_effect_of_node: &|_| true,
+                },
+            );
+        }
         let presentation = stack.window_server_presentation_of_media(list, frame_tree, &scroll_offsets, VIEWPORT);
         let planned_with_stack = PlannedLayers {
             stack: stack.clone(),

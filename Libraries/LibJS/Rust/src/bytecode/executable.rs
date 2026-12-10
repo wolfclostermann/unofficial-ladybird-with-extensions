@@ -230,7 +230,7 @@ impl Default for PropertyLookupCacheEntry {
 pub const MAX_NUMBER_OF_SHAPES_TO_REMEMBER: usize = 4;
 // NB: GetById probes the entries of polymorphic caches unrolled.
 const _: () = assert!(MAX_NUMBER_OF_SHAPES_TO_REMEMBER == 4);
-pub const MEGAMORPHIC_INDEX_BITS: u32 = 4;
+pub const MEGAMORPHIC_INDEX_BITS: u32 = 3;
 pub const MEGAMORPHIC_PRIMARY_CACHE_SIZE: usize = 1 << MEGAMORPHIC_INDEX_BITS;
 pub const MEGAMORPHIC_SECONDARY_CACHE_SIZE: usize = 1 << MEGAMORPHIC_INDEX_BITS;
 /// Fibonacci hashing (see megamorphic_hash()).
@@ -339,6 +339,15 @@ fn megamorphic_slot_for_shape(data: &MegamorphicData, shape: Gc<Shape>, key: u64
         .or_else(|| Some(&data.secondary_entries[megamorphic_secondary_index(shape, key)]).filter(is_for_shape))
 }
 
+/// Notes for the JIT hints that `cache` learned a shape or moved to another tier (see `jit::hints`).
+#[inline(always)]
+fn note_feedback_change(cache: &PropertyLookupCache) {
+    #[cfg(feature = "jit")]
+    crate::jit::hints::note_cache_change_of_running_executable(cache);
+    #[cfg(not(feature = "jit"))]
+    let _ = cache;
+}
+
 fn insert_megamorphic_entry(data: &MegamorphicData, entry: &PropertyLookupCacheEntryData) {
     let lookup_shape = entry.shape.expect("a megamorphic entry has a shape").shape;
 
@@ -350,18 +359,6 @@ fn insert_megamorphic_entry(data: &MegamorphicData, entry: &PropertyLookupCacheE
         data.secondary_entries[megamorphic_secondary_index(displaced_shape, primary.key)].set(primary);
     }
     primary_entry.set(*entry);
-}
-
-/// The entries of a cache that may hold a shape, copied out by PropertyLookupCache::entries_for_shape().
-pub struct PropertyLookupCacheEntries {
-    entries: [PropertyLookupCacheEntryData; MAX_NUMBER_OF_SHAPES_TO_REMEMBER],
-    count: usize,
-}
-
-impl PropertyLookupCacheEntries {
-    pub fn as_slice(&self) -> &[PropertyLookupCacheEntryData] {
-        &self.entries[..self.count]
-    }
 }
 
 // Represents one tiered inline cache used for property lookups. The tier is in the low bits of the data pointer.
@@ -488,26 +485,9 @@ impl PropertyLookupCache {
         &[]
     }
 
-    fn copy_entries(entries: &[PropertyLookupCacheEntry]) -> PropertyLookupCacheEntries {
-        let mut copied = PropertyLookupCacheEntries {
-            entries: [PropertyLookupCacheEntryData::default(); MAX_NUMBER_OF_SHAPES_TO_REMEMBER],
-            count: entries.len(),
-        };
-        for (copy, entry) in copied.entries.iter_mut().zip(entries) {
-            *copy = entry.get();
-        }
-        copied
-    }
-
     /// The entries that may be for `shape` and `key` (see PropertyLookupCacheEntry::key; 0 for named accesses).
     /// Callers check each entry's shape and key. A megamorphic cache finds the one for the shape and key and moves it
-    /// first, where the interpreter looks.
-    pub fn entries_for_shape(&self, shape: Gc<Shape>, key: u64) -> PropertyLookupCacheEntries {
-        Self::copy_entries(self.entry_slots_for_shape(shape, key))
-    }
-
-    /// entries_for_shape() in place, for the cache-only fast paths. The entries must not be held across anything that
-    /// may update the cache.
+    /// first, where the interpreter looks. The entries must not be held across anything that may update the cache.
     #[inline]
     pub fn entry_slots_for_shape(&self, shape: Gc<Shape>, key: u64) -> &[PropertyLookupCacheEntry] {
         let Some(data) = self.megamorphic_data() else {
@@ -563,6 +543,7 @@ impl PropertyLookupCache {
                 if data.keyed_misses.get() > MAX_KEYED_MEGAMORPHIC_MISSES {
                     self.clear();
                     self.data.set(PROPERTY_LOOKUP_CACHE_KEYED_GENERIC_DATA);
+                    note_feedback_change(self);
                     return;
                 }
             }
@@ -578,14 +559,18 @@ impl PropertyLookupCache {
                 }),
                 0,
             );
+            note_feedback_change(self);
             return;
         }
 
         if let Some(data) = self.monomorphic_data() {
             let old_entry = data.entry.get();
-            if old_entry.entry_type == PropertyLookupCacheEntryType::Empty
-                || old_entry.has_same_cache_key_as(&new_entry)
-            {
+            if old_entry.entry_type == PropertyLookupCacheEntryType::Empty {
+                data.entry.set(new_entry);
+                note_feedback_change(self);
+                return;
+            }
+            if old_entry.has_same_cache_key_as(&new_entry) {
                 data.entry.set(new_entry);
                 return;
             }
@@ -597,6 +582,7 @@ impl PropertyLookupCache {
             new_data.entries[1].set(old_entry);
             self.clear();
             self.set_data(new_data, POLYMORPHIC_DATA_TAG);
+            note_feedback_change(self);
             return;
         }
 
@@ -613,11 +599,13 @@ impl PropertyLookupCache {
             && entries[entries.len() - 1].entry_type.get() != PropertyLookupCacheEntryType::Empty
         {
             self.move_full_polymorphic_entries_to_megamorphic_tier(&new_entry);
+            note_feedback_change(self);
             return;
         }
 
         if insertion_index == entries.len() {
             insertion_index = entries.len() - 1;
+            note_feedback_change(self);
         }
 
         for index in (1..=insertion_index).rev() {
@@ -652,6 +640,37 @@ impl PropertyLookupCache {
         new_data.entry.set(*new_entry);
         self.clear();
         self.set_data(new_data, MEGAMORPHIC_DATA_TAG);
+    }
+
+    /// Moves the cache to the megamorphic tier with the entries it has, as if it had seen more shapes than a
+    /// polymorphic cache holds, for a cache that went megamorphic in the last run of its script (see `jit::hints`).
+    /// Returns whether it did.
+    #[cfg(feature = "jit")]
+    #[cold]
+    #[inline(never)]
+    pub fn start_megamorphic(&self) -> bool {
+        if self.is_uncacheable() || self.is_keyed_generic() || self.is_megamorphic() {
+            return false;
+        }
+        let new_data = Box::new(MegamorphicData {
+            entry: PropertyLookupCacheEntry::new(),
+            primary_entries: core::array::from_fn(|_| PropertyLookupCacheEntry::new()),
+            secondary_entries: core::array::from_fn(|_| PropertyLookupCacheEntry::new()),
+            keyed_misses: Cell::new(0),
+            vm_cache_lessons: Cell::new(0),
+        });
+        for entry in self.entries().iter().rev() {
+            let entry = entry.get();
+            if entry.shape.is_some() {
+                insert_megamorphic_entry(&new_data, &entry);
+            }
+        }
+        if let Some(first) = self.first_entry() {
+            new_data.entry.set(first);
+        }
+        self.clear();
+        self.set_data(new_data, MEGAMORPHIC_DATA_TAG);
+        true
     }
 
     /// Forgets the entries, but keeps the storage of a monomorphic cache, whose next entry then takes the place of the
@@ -826,7 +845,6 @@ define_static_property_lookup_cache_sites! {
     SetIterationIsUnobservableNextMethod,
     RegExpIncrementLastIndexGetLastIndex,
     RegExpIncrementLastIndexSetLastIndex,
-    RegExpLastIndexUnobservableLastIndex,
     RegExpBuiltinExecGetLastIndex,
     RegExpBuiltinExecResetLastIndexPastEnd,
     RegExpBuiltinExecResetLastIndexNoMatch,
@@ -2056,6 +2074,7 @@ impl Executable {
         self.feedback().map_or(&[], ExecutableFeedback::call_caches)
     }
 
+    #[cfg(feature = "jit")]
     fn clear_call_caches(&self) {
         for cache in self.call_caches() {
             cache.clear();

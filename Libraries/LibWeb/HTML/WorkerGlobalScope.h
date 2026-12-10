@@ -34,7 +34,6 @@ class WorkerGlobalScope;
 namespace Web::Bindings {
 
 WEB_API HTML::WorkerGlobalScope* worker_global_scope_from_global_object(JS::Object&);
-WEB_API HTML::WorkerGlobalScope const* worker_global_scope_from_global_object(JS::Object const&);
 WEB_API JS::Realm& main_world_realm(HTML::WorkerGlobalScope const&);
 WEB_API void initialize_worker_web_interfaces(HTML::WorkerGlobalScope&);
 
@@ -51,14 +50,6 @@ namespace Web::Bindings {
 WEB_API ServiceWorker::ServiceWorkerGlobalScope* service_worker_global_scope_from_global_object(JS::Object&);
 
 }
-
-#define ENUMERATE_WORKER_GLOBAL_SCOPE_EVENT_HANDLERS(E)       \
-    E(onerror, HTML::EventNames::error)                       \
-    E(onlanguagechange, HTML::EventNames::languagechange)     \
-    E(ononline, HTML::EventNames::online)                     \
-    E(onoffline, HTML::EventNames::offline)                   \
-    E(onrejectionhandled, HTML::EventNames::rejectionhandled) \
-    E(onunhandledrejection, HTML::EventNames::unhandledrejection)
 
 namespace Web::HTML {
 
@@ -79,8 +70,6 @@ public:
 
     virtual ~WorkerGlobalScope() override;
 
-    JS::Realm& realm() const;
-
     // ^WindowOrWorkerGlobalScopeMixin
     virtual DOM::EventTarget& this_impl() override { return *this; }
     virtual DOM::EventTarget const& this_impl() const override { return *this; }
@@ -95,14 +84,9 @@ public:
 
     GC::Ref<WorkerLocation> location() const;
     GC::Ref<WorkerNavigator> navigator() const;
-    WebIDL::ExceptionOr<void> import_scripts(Vector<Utf16String> const& urls, PerformTheFetchHook = nullptr);
-
-#undef __ENUMERATE
-#define __ENUMERATE(attribute_name, event_name)       \
-    void set_##attribute_name(WebIDL::CallbackType*); \
-    WebIDL::CallbackType* attribute_name();
-    ENUMERATE_WORKER_GLOBAL_SCOPE_EVENT_HANDLERS(__ENUMERATE)
-#undef __ENUMERATE
+    // NB: The Rust bindings run each classic script with rethrow errors set to true. run_classic_script returns false if
+    //     the script rethrew an exception, which aborts these steps and which the bindings then rethrow.
+    WebIDL::ExceptionOr<void> import_scripts(Vector<Utf16String> const& urls, Function<bool(ClassicScript&)> const& run_classic_script, PerformTheFetchHook = nullptr);
 
     GC::Ref<CSS::FontFaceSet> fonts();
 

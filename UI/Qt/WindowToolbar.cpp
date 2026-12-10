@@ -17,7 +17,6 @@
 #include <LibWebView/ReportSubmission.h>
 #include <LibWebView/WebCompatReport.h>
 #include <UI/Qt/Application.h>
-#include <UI/Qt/ApplicationActions.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
@@ -43,6 +42,9 @@
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/WebContentView.h>
+#if defined(USE_DIRECTX)
+#    include <UI/Qt/FloatingSurfaceLayer.h>
+#endif
 #include <UI/Qt/WindowControlButton.h>
 #include <UI/Qt/WindowToolbar.h>
 
@@ -867,6 +869,7 @@ static constexpr int TOOLBAR_LOCATION_FOCUS_RING_ROOM = 4;
 // In the open sidebar, the navigation buttons have a row of their own, above the address field, and the toolbar's other
 // buttons sit in a footer at its bottom.
 static constexpr QSize SIDEBAR_NAVIGATION_BUTTON_SIZE { 26, 28 };
+// Back, forward and reload, and the home button when it is shown.
 static constexpr int NAVIGATION_BUTTON_COUNT = 3;
 static constexpr int SIDEBAR_FIELD_TOP_MARGIN = 4;
 static constexpr int SIDEBAR_FIELD_BOTTOM_MARGIN = 8;
@@ -886,10 +889,10 @@ static constexpr int FIELD_PANEL_DIVIDER_INSET = 8;
 static constexpr int FIELD_PANEL_LIST_VERTICAL_PADDING = 6;
 static constexpr int FIELD_PANEL_LIST_HORIZONTAL_PADDING = 3;
 
-// The address field floats over its place in the toolbar, in a panel that is a native child of the window wherever the
-// page stays native under it. So the panel stacks above the native views of the sidebar and the page, and can grow over
-// the page, while the field keeps the keyboard focus. Elsewhere, the page steps aside while the panel is grown, and Qt
-// paints them both.
+// The address field floats over its place in the toolbar, in a panel that stacks above the page and the sidebar, so that
+// it can grow over the page while the field keeps the keyboard focus. On macOS, the panel is a native child of the
+// window. On Windows, it is shown in a layer of the window's composition tree. Elsewhere, the page steps aside while the
+// panel is grown, and Qt paints them both.
 class FieldPanel final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -898,9 +901,11 @@ public:
         : QWidget(&window)
     {
         setObjectName("LadybirdFieldPanel");
-#if defined(AK_OS_MACOS) || defined(LADYBIRD_QT_USE_RHI_WIDGET)
+#if defined(AK_OS_MACOS)
         setAttribute(Qt::WA_DontCreateNativeAncestors);
         setAttribute(Qt::WA_NativeWindow);
+#elif defined(USE_DIRECTX)
+        m_layer = new FloatingSurfaceLayer(*this, nullptr, 0);
 #endif
     }
 
@@ -915,6 +920,9 @@ public:
             m_shadow = &cast_floating_shadow(*this, ChromeStyle::LOCATION_EDIT_CORNER_RADIUS, FloatingShadowTone::FollowTheme, FloatingShadowKind::FocusedField);
         else
             delete m_shadow.data();
+#if defined(USE_DIRECTX)
+        m_layer->set_shadow(m_shadow);
+#endif
         round_corners();
         update();
     }
@@ -939,6 +947,8 @@ public:
             round_appkit_view_corners(*this, ChromeStyle::LOCATION_EDIT_CORNER_RADIUS, Qt::transparent);
         else
             round_appkit_view_corners(*this, 0, Qt::transparent);
+#elif defined(USE_DIRECTX)
+        m_layer->set_corner_radius(m_expanded ? ChromeStyle::LOCATION_EDIT_CORNER_RADIUS : 0);
 #endif
     }
 
@@ -978,6 +988,9 @@ private:
     bool m_in_sidebar { false };
     QPointer<QWidget> m_shadow;
     QPointer<QWidget> m_suggestions_area;
+#if defined(USE_DIRECTX)
+    FloatingSurfaceLayer* m_layer { nullptr };
+#endif
 };
 
 // NB: Window controls run to the window's edge. Without them, the address field ends the toolbar, and the room for its
@@ -1358,7 +1371,7 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
     , m_is_private(is_private)
     , m_window_controls_on_left(window_controls_on_left())
 {
-    auto& application = ApplicationActions::the();
+    auto& application = Application::the();
 
     setObjectName("LadybirdToolbarContainer");
     // NB: The style sheet paints the toolbar's background, which a QWidget subclass only draws when asked to.
@@ -1416,21 +1429,18 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
         });
     }
 
-    m_navigate_back_action.action().setEnabled(false);
-    m_navigate_forward_action.action().setEnabled(false);
-    // NB: The application's reload actions own the shortcuts, so the window and its View menu share one action for each.
+    // NB: The application's home and reload actions own the shortcuts, so the window and its View menu share one action for each.
     //     The window also stays shown while a page is full screen, which the toolbar doesn't.
-    m_reload_action = create_application_action(*this, application.reload_action());
-    m_reload_action->setShortcuts({});
-    m_reload_bypassing_cache_action = create_application_action(*this, application.reload_bypassing_cache_action());
-    m_reload_bypassing_cache_action->setShortcuts({});
+    m_reload_action = new QAction(application.reload_action()->text(), this);
+    QObject::connect(m_reload_action, &QAction::triggered, application.reload_action(), &QAction::trigger);
+    m_reload_bypassing_cache_action = new QAction(application.reload_bypassing_cache_action()->text(), this);
+    QObject::connect(m_reload_bypassing_cache_action, &QAction::triggered, application.reload_bypassing_cache_action(), &QAction::trigger);
     m_stop_action = new QAction("Stop", this);
     m_stop_action->setToolTip("Stop loading this page");
     QObject::connect(m_stop_action, &QAction::triggered, this, [this] {
         if (m_tab && m_tab->is_loaded())
             m_tab->view().stop_loading();
     });
-    m_open_downloads_page_action = create_application_action(*this, application.open_downloads_page_action());
 
     m_window_controls_separator = new QWidget(m_toolbar);
     m_window_controls_separator->setObjectName("LadybirdToolbarWindowControlsSeparator");
@@ -1478,6 +1488,13 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
             browser_window().duplicate_tab(*m_tab, activate_tab);
     };
     navigation_button_layout->addWidget(m_reload_button);
+
+    m_home_action = new QAction(application.navigate_home_action()->text(), this);
+    m_home_action->setToolTip("Go to the new tab page");
+    QObject::connect(m_home_action, &QAction::triggered, application.navigate_home_action(), &QAction::trigger);
+    m_home_button = create_toolbar_button(*navigation_button_cluster, *m_home_action);
+    navigation_button_layout->addWidget(m_home_button);
+    update_home_button();
 
     m_location_edit_container = new QWidget(m_toolbar);
     m_location_edit_container->setProperty(WINDOW_DRAG_REGION_PROPERTY, true);
@@ -1556,7 +1573,8 @@ WindowToolbar::~WindowToolbar()
 
 int WindowToolbar::navigation_buttons_width_in_sidebar()
 {
-    return NAVIGATION_BUTTON_COUNT * SIDEBAR_NAVIGATION_BUTTON_SIZE.width();
+    auto button_count = NAVIGATION_BUTTON_COUNT + (Application::settings().appearance().show_home_button ? 1 : 0);
+    return button_count * SIDEBAR_NAVIGATION_BUTTON_SIZE.width();
 }
 
 int WindowToolbar::sidebar_footer_height()
@@ -1941,6 +1959,9 @@ void WindowToolbar::bind(Tab* tab)
 
     // A tab that hasn't loaded has no page yet, so it is shown once it has one.
     if (!tab || !tab->is_loaded()) {
+        m_navigate_back_action.bind(nullptr);
+        m_navigate_forward_action.bind(nullptr);
+        m_zoom_level_action.bind(nullptr);
         show_location_edit(nullptr);
         m_reload_button->show_loading_at_once(false);
         if (tab)
@@ -1957,12 +1978,9 @@ void WindowToolbar::show_tab(Tab& tab)
         m_location_edit_layout->addWidget(&location_edit);
     show_location_edit(&location_edit);
 
-    m_navigate_back_action.bind(tab.view().navigate_back_action());
-    m_navigate_forward_action.bind(tab.view().navigate_forward_action());
-    // NB: The History menu's Back and Forward actions own the shortcuts.
-    m_navigate_back_action.action().setShortcuts({});
-    m_navigate_forward_action.action().setShortcuts({});
-    m_zoom_level_action.bind(tab.view().reset_zoom_action());
+    m_navigate_back_action.bind(&tab.view().navigate_back_action());
+    m_navigate_forward_action.bind(&tab.view().navigate_forward_action());
+    m_zoom_level_action.bind(&tab.view().reset_zoom_action());
     m_reload_button->show_loading_at_once(tab.is_loading());
     m_performance_monitor->set_stats(tab.performance_stats());
 
@@ -2164,6 +2182,11 @@ bool WindowToolbar::event(QEvent* event)
     return QWidget::event(event);
 }
 
+void WindowToolbar::update_home_button()
+{
+    m_home_button->setVisible(Application::settings().appearance().show_home_button);
+}
+
 void WindowToolbar::tab_settings_changed()
 {
     recreate_icons();
@@ -2226,6 +2249,7 @@ void WindowToolbar::recreate_icons()
     m_navigate_forward_action.action().setIcon(create_chrome_icon(ChromeIcon::Forward, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     m_reload_action->setIcon(create_chrome_icon(ChromeIcon::Reload, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     m_stop_action->setIcon(create_chrome_icon(ChromeIcon::Stop, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
+    m_home_action->setIcon(create_chrome_icon(ChromeIcon::Home, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     m_downloads_button->setIcon(create_chrome_icon(ChromeIcon::Download, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     if (m_feedback_button)
         m_feedback_button->setIcon(create_chrome_icon(ChromeIcon::Feedback, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
@@ -2331,7 +2355,7 @@ void WindowToolbar::show_downloads_popover()
 {
     auto downloads = RemoteDownloads::the().downloads_of_session(m_is_private);
     if (!downloads_button_state(downloads).has_downloads) {
-        m_open_downloads_page_action->trigger();
+        Application::the().open_downloads_action()->trigger();
         return;
     }
     browser_window().acknowledge_failed_downloads();
@@ -2366,7 +2390,7 @@ void WindowToolbar::show_downloads_popover()
         m_downloads_popover->on_open_all_downloads = [this] {
             if (m_downloads_popover)
                 m_downloads_popover->close();
-            m_open_downloads_page_action->trigger();
+            Application::the().open_downloads_action()->trigger();
         };
     }
 

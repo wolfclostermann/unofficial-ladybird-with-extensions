@@ -16,7 +16,6 @@
 #include <LibGC/Forward.h>
 #include <LibGC/Root.h>
 #include <LibGC/Weak.h>
-#include <LibJS/Forward.h>
 #include <LibWeb/Bindings/MediaStreamConstraints.h>
 #include <LibWeb/DOM/EventTarget.h>
 #include <LibWeb/DOM/IDLEventListener.h>
@@ -61,6 +60,8 @@ public:
     HTML::Window& window() const { return m_window; }
     // getUserMedia() waits while the page lacks system focus, and the Window sees no event when that changes.
     void system_focus_changed();
+    // Whether a track of the camera or the microphone is live.
+    bool is_capturing() const;
 
     [[nodiscard]] static GC::Ref<MediaDevices> create(HTML::Window&);
     void stop_all_sources();
@@ -68,9 +69,6 @@ public:
     MediaTrackSupportedConstraints get_supported_constraints();
     void enumerate_devices(GC::Ref<WebIDL::Promise>);
     void get_user_media(Optional<MediaStreamConstraints> const& constraints, GC::Ref<WebIDL::Promise>);
-
-    void set_ondevicechange(WebIDL::CallbackType* event_handler);
-    WebIDL::CallbackType* ondevicechange();
 
 private:
     struct StoredDevice final {

@@ -15,8 +15,8 @@ use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
 
 use crate::bindings::conversions::UsvString;
-use crate::bindings::event_target::CppEvent;
-use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
+use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::lent_string::{LentUtf16FlyString, LentUtf16String};
 use crate::bindings::world_safe_value::WorldSafeValue;
 use crate::bindings::{CallContext, WebIdlResult};
@@ -53,12 +53,12 @@ impl Wrappable for ErrorEvent {
 impl ErrorEvent {
     pub(crate) fn create(
         vm: &Vm,
-        realm: Gc<Realm>,
+        time_stamp: f64,
         event_name: &Utf16String,
         event_init: ErrorEventInit,
     ) -> Ref<ErrorEvent> {
-        let event = CppEvent::create_for_owner(
-            realm,
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
             event_name,
             event_init.parent.bubbles,
             event_init.parent.cancelable,
@@ -82,7 +82,12 @@ impl ErrorEvent {
         r#type: Utf16String,
         event_init_dict: ErrorEventInit,
     ) -> WebIdlResult<Ref<ErrorEvent>> {
-        Ok(Self::create(cx.vm(), cx.realm(), &r#type, event_init_dict))
+        Ok(Self::create(
+            cx.vm(),
+            current_high_resolution_time(cx.realm()),
+            &r#type,
+            event_init_dict,
+        ))
     }
 
     pub(crate) fn event(&self) -> &CppEvent {
@@ -92,6 +97,18 @@ impl ErrorEvent {
     // https://html.spec.whatwg.org/multipage/webappapis.html#dom-errorevent-message
     pub(crate) fn message(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
         Ok(self.message.clone())
+    }
+
+    /// The values of the message, filename, lineno, colno and error attributes, with the error as script of the realm
+    /// may see it, for the implementation to hand to script of that realm, such as an onerror handler.
+    pub(crate) fn error_information_for_realm(&self, realm: Gc<Realm>) -> (Utf16String, Utf16String, u32, u32, Value) {
+        (
+            self.message.clone(),
+            self.filename.clone().into_utf16_string(),
+            self.lineno,
+            self.colno,
+            self.error.get_in_realm(realm),
+        )
     }
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#dom-errorevent-filename
@@ -115,55 +132,27 @@ impl ErrorEvent {
     }
 }
 
-/// The Event of a new trusted ErrorEvent in the realm, for the implementation to fire.
-#[allow(clippy::too_many_arguments, reason = "C++ passes each member of the dictionary")]
+/// The Event of a new trusted ErrorEvent in the realm, with the message, for the implementation to fire.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_error_event_create(
-    vm: &Vm,
-    realm: Gc<Realm>,
+    time_stamp: f64,
     r#type: LentUtf16FlyString<'_>,
-    bubbles: bool,
-    cancelable: bool,
-    composed: bool,
     message: LentUtf16String<'_>,
-    filename: LentUtf16String<'_>,
-    lineno: u32,
-    colno: u32,
-    error: Value,
 ) -> *mut c_void {
+    let vm = Vm::of_this_thread();
     let event_init = ErrorEventInit {
         parent: EventInit {
-            bubbles,
-            cancelable,
-            composed,
+            bubbles: false,
+            cancelable: false,
+            composed: false,
         },
         message: message.to_utf16_string(),
-        filename: UsvString::from_utf16_string(&filename.to_utf16_string()),
-        lineno,
-        colno,
-        error: Some(error),
+        filename: UsvString::from_utf16_string(&Utf16String::default()),
+        lineno: 0,
+        colno: 0,
+        error: None,
     };
     let r#type: Utf16String = r#type.to_utf16_fly_string().into();
-    let event = ErrorEvent::create(vm, realm, &r#type, event_init);
+    let event = ErrorEvent::create(vm, time_stamp, &r#type, event_init);
     event.event().as_ptr()
-}
-
-/// Stores the attributes of the ErrorEvent, whose strings the caller adopts, with the error as script of the realm may
-/// see it.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_error_event_attributes(
-    event: &InterfaceCell,
-    realm: Gc<Realm>,
-    message: &mut usize,
-    filename: &mut usize,
-    lineno: &mut u32,
-    colno: &mut u32,
-    error: &mut u64,
-) {
-    let event = event.implementation::<ErrorEvent>();
-    *message = event.message.clone().into_raw();
-    *filename = event.filename.clone().into_utf16_string().into_raw();
-    *lineno = event.lineno;
-    *colno = event.colno;
-    *error = event.error.get_in_realm(realm).to_raw();
 }

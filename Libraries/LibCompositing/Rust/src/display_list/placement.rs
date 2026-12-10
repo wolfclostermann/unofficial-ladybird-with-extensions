@@ -24,7 +24,8 @@ use crate::visual_context::world_transforms::{
     bounds_of_projected_rect_if_corners_in_front_of_eye, translation_on_whole_device_pixels,
 };
 use crate::visual_context::{
-    ClipNodeData, CompositorScrollNodeRecord, RasterRoot, SpatialData, StickyData, VisualContextTree, WorldTransforms,
+    ClipNodeData, CompositorScrollNodeRecord, EntriesWorkedOutAsRead, RasterRoot, SpatialData, SpatialNodeTransforms,
+    StickyData, VisualContextTree, WorldTransformsWorkedOutAsRead,
 };
 use libgfx_rust::{CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, IntPoint, IntRect, enclosing_int_rect};
 use libipc_rust::wire::{Decode, Encode};
@@ -208,14 +209,6 @@ pub(crate) fn translation_if_only_translates(matrix: &FloatMatrix4x4) -> Option<
     })
 }
 
-fn node_keeps_whole_pixel_translations_below_it(data: &SpatialData) -> bool {
-    match data {
-        SpatialData::Scroll(_) | SpatialData::BackfaceVisibility(_) => true,
-        SpatialData::Transform(transform) => transform.matrix_including_origin() == FloatMatrix4x4::identity(),
-        _ => false,
-    }
-}
-
 /// A value per spatial node that is worked out of the node and the value of its parent, for each node asked about and
 /// the nodes above it, each once, so that questions about many nodes of a deep tree take one walk of each chain. The
 /// visual viewport's node has the value given for it. A node whose chain leaves the tree or loops has none.
@@ -276,19 +269,15 @@ impl<T: Copy> ValuesFoldedDownSpatialChains<T> {
     }
 }
 
-/// Per spatial node, whether where it lands can change while the list and the tree's structure stay: it is under a
-/// sticky box, an anchor scroll shift or a transform the compositor animates.
-pub(crate) fn spatial_nodes_that_move_on_their_own_relative_to_spaces_at(
+// The nodes that move what is under them other than as the compositor scrolls them, which no space at `anchors`
+// follows: sticky boxes, anchor scroll shifts and transforms the compositor animates.
+fn nodes_moving_what_is_under_them_without_scrolling_it(
     tree: &VisualContextTree,
-    anchors: Option<&[SpatialNodeIndex]>,
-) -> Vec<bool> {
-    let is_anchor = |node: SpatialNodeIndex| anchors.is_some_and(|anchors| anchors.contains(&node));
-    let mut roots_of_subtrees_moving_on_their_own: Vec<SpatialNodeIndex> =
-        roots_of_transform_animations(tree, |node| !is_anchor(node)).collect();
-    if let Some(anchors) = anchors {
-        roots_of_subtrees_moving_on_their_own.extend(compositor_scrolled_nodes_without_own_space(tree, anchors));
-    }
-    roots_of_subtrees_moving_on_their_own.extend(tree.spatial_nodes.iter().enumerate().filter_map(|(index, node)| {
+    anchors: &[SpatialNodeIndex],
+) -> Vec<SpatialNodeIndex> {
+    let is_anchor = |node: SpatialNodeIndex| anchors.contains(&node);
+    let mut nodes: Vec<SpatialNodeIndex> = roots_of_transform_animations(tree, |node| !is_anchor(node)).collect();
+    nodes.extend(tree.spatial_nodes.iter().enumerate().filter_map(|(index, node)| {
         let node_index = SpatialNodeIndex(index as u32);
         let moves = match node.data {
             SpatialData::Sticky(_) => !is_anchor(node_index),
@@ -297,6 +286,24 @@ pub(crate) fn spatial_nodes_that_move_on_their_own_relative_to_spaces_at(
         };
         moves.then_some(node_index)
     }));
+    nodes
+}
+
+// Per spatial node, whether it is under a sticky box, an anchor scroll shift or a transform the compositor animates
+// that is none of `anchors`.
+fn spatial_nodes_moved_without_being_scrolled(tree: &VisualContextTree, anchors: &[SpatialNodeIndex]) -> Vec<bool> {
+    tree.spatial_nodes_in_subtrees_of(&nodes_moving_what_is_under_them_without_scrolling_it(tree, anchors))
+}
+
+/// Per spatial node, whether where it lands can change while the list and the tree's structure stay: it is under a
+/// sticky box, an anchor scroll shift, a transform the compositor animates or a node the compositor scrolls that is
+/// none of `anchors`.
+pub(crate) fn spatial_nodes_that_move_on_their_own_relative_to_spaces_at(
+    tree: &VisualContextTree,
+    anchors: &[SpatialNodeIndex],
+) -> Vec<bool> {
+    let mut roots_of_subtrees_moving_on_their_own = nodes_moving_what_is_under_them_without_scrolling_it(tree, anchors);
+    roots_of_subtrees_moving_on_their_own.extend(compositor_scrolled_nodes_without_own_space(tree, anchors));
     tree.spatial_nodes_in_subtrees_of(&roots_of_subtrees_moving_on_their_own)
 }
 
@@ -310,7 +317,7 @@ pub fn spatial_nodes_whose_scroll_offset_placement_leaves_out(
     spatial_nodes_whose_scroll_offset_placement_leaves_out_of_nodes_moving(
         tree,
         anchors,
-        spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, Some(anchors)),
+        spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, anchors),
     )
 }
 
@@ -347,8 +354,9 @@ fn compositor_scrolled_nodes_without_own_space<'a>(
         .filter(move |node| *node != VISUAL_VIEWPORT_NODE_INDEX && !scrollers_with_spaces.contains(node))
 }
 
-// How deep below the viewport each node is, where nothing between it and the viewport transforms or moves on its own,
-// so that content of the node lands on whole device pixels wherever it is scrolled to.
+// How deep below the viewport each node is, where nothing between it and the viewport moves on its own or transforms
+// but to translate by whole device pixels, so that content of the node lands on whole device pixels wherever it is
+// scrolled to: the world transforms round its offsets by the same rule.
 struct DepthsBelowViewportOnWholeDevicePixels<'a> {
     spatial_node_moves_on_its_own: &'a [bool],
     // Per node, how many nodes from it up to the viewport there are, where none of them breaks whole pixels.
@@ -371,9 +379,8 @@ impl<'a> DepthsBelowViewportOnWholeDevicePixels<'a> {
             parent,
             Some(0),
             |node, node_count_of_chain_from_parent| {
-                let node_breaks_whole_pixels =
-                    !node_keeps_whole_pixel_translations_below_it(&tree.spatial_nodes[node.0 as usize].data)
-                        || spatial_node_moves_on_its_own[node.0 as usize];
+                let node_breaks_whole_pixels = spatial_node_moves_on_its_own[node.0 as usize]
+                    || !tree.local_transform(node, &[]).keeps_content_on_whole_device_pixels();
                 node_count_of_chain_from_parent
                     .filter(|_| !node_breaks_whole_pixels)
                     .map(|count| count + 1)
@@ -530,23 +537,23 @@ fn scrollers_to_give_spaces_parents_first(
     chosen_depths_and_nodes.into_iter().map(|(_, node)| node).collect()
 }
 
-/// The nodes that layers can be rastered at, parents first, which the tree alone decides. First the scroll nodes the
-/// compositor scrolls, over a scroll range, whose content lands on whole device pixels of the viewport wherever they
-/// are scrolled to, since nothing between them and the viewport transforms, or can be animated to. Those the user can
-/// scroll with a wheel go ahead of the rest, with the scrollers they are nested in. Then the sticky boxes within those
-/// scrollers that can be held at a sticky edge, held or not, so that a box that starts or stops being held moves its
-/// space rather than changing the spaces. Each kind goes shallowest first and then in tree order up to as many as it
-/// may have.
-pub fn raster_space_anchors(tree: &VisualContextTree) -> Vec<SpatialNodeIndex> {
-    let spatial_nodes_that_move_on_their_own = &spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, None);
-    let mut depths_below_viewport = DepthsBelowViewportOnWholeDevicePixels::new(spatial_nodes_that_move_on_their_own);
-    let candidate_scrollers: Vec<ScrollerThatCanHaveSpace> = tree
-        .compositor_scroll_table()
+// The scroll nodes the compositor scrolls over a scroll range that have no space among `anchors`, and whose content
+// lands on whole device pixels wherever the spaces at `anchors` and the node itself are scrolled or held.
+fn scrollers_that_can_have_spaces(
+    tree: &VisualContextTree,
+    spatial_node_moves_on_its_own: &[bool],
+    anchors: &[SpatialNodeIndex],
+) -> Vec<ScrollerThatCanHaveSpace> {
+    let mut depths_below_viewport = DepthsBelowViewportOnWholeDevicePixels::new(spatial_node_moves_on_its_own);
+    tree.compositor_scroll_table()
         .nodes
         .iter()
         .filter_map(|record| {
             let node = record.scroll_node_index;
-            if node == VISUAL_VIEWPORT_NODE_INDEX || record.min_scroll_offset == record.max_scroll_offset {
+            if node == VISUAL_VIEWPORT_NODE_INDEX
+                || record.min_scroll_offset == record.max_scroll_offset
+                || anchors.contains(&node)
+            {
                 return None;
             }
             if !matches!(tree.spatial_nodes.get(node.0 as usize)?.data, SpatialData::Scroll(_)) {
@@ -559,14 +566,42 @@ pub fn raster_space_anchors(tree: &VisualContextTree) -> Vec<SpatialNodeIndex> {
                     || record.can_be_wheel_scrolled_vertically,
             })
         })
-        .collect();
-    let mut anchors = scrollers_to_give_spaces_parents_first(tree, candidate_scrollers, MAXIMUM_SCROLLER_SPACE_COUNT);
+        .collect()
+}
+
+/// The nodes that layers can be rastered at, parents first, which the tree alone decides. First the scroll nodes the
+/// compositor scrolls, over a scroll range, whose content lands on whole device pixels of the viewport wherever they
+/// are scrolled to, since nothing between them and the viewport can be animated, or transforms but to translate by
+/// whole device pixels. Those the user can scroll with a wheel go ahead of the rest, with the scrollers they are nested
+/// in. Then the sticky boxes within those scrollers that can be held at a sticky edge, held or not, so that a box that
+/// starts or stops being held moves its space rather than changing the spaces. Then the scrollers inside those sticky
+/// boxes, as a side bar that sticks and scrolls its own content is, up to as many as the scrollers before them leave.
+/// Each kind goes shallowest first and then in tree order up to as many as it may have.
+pub fn raster_space_anchors(tree: &VisualContextTree) -> Vec<SpatialNodeIndex> {
+    let spatial_nodes_that_move_on_their_own = &spatial_nodes_moved_without_being_scrolled(tree, &[]);
+    let mut anchors = scrollers_to_give_spaces_parents_first(
+        tree,
+        scrollers_that_can_have_spaces(tree, spatial_nodes_that_move_on_their_own, &[]),
+        MAXIMUM_SCROLLER_SPACE_COUNT,
+    );
+    let scroller_count_outside_sticky_boxes = anchors.len();
     let holdable_sticky_boxes =
         sticky_boxes_that_can_be_held_with_depths(tree, spatial_nodes_that_move_on_their_own, &anchors);
     anchors.extend(shallowest_first_up_to(
         holdable_sticky_boxes,
         MAXIMUM_STICKY_BOX_SPACE_COUNT,
     ));
+    let some_sticky_box_has_space = anchors.len() > scroller_count_outside_sticky_boxes;
+    if some_sticky_box_has_space && scroller_count_outside_sticky_boxes < MAXIMUM_SCROLLER_SPACE_COUNT {
+        let spatial_nodes_moving_within_spaces_of_sticky_boxes =
+            spatial_nodes_moved_without_being_scrolled(tree, &anchors);
+        let scrollers_inside_sticky_boxes = scrollers_to_give_spaces_parents_first(
+            tree,
+            scrollers_that_can_have_spaces(tree, &spatial_nodes_moving_within_spaces_of_sticky_boxes, &anchors),
+            MAXIMUM_SCROLLER_SPACE_COUNT - scroller_count_outside_sticky_boxes,
+        );
+        anchors.extend(scrollers_inside_sticky_boxes);
+    }
     anchors.extend(animated_transform_anchors(tree));
     anchors
 }
@@ -868,9 +903,8 @@ pub(crate) fn antialiased_reach_in_device_pixels(bounds: Option<FloatRect>) -> R
     antialiased_reach_of(reach_within_extent_limit(bounds))
 }
 
-/// What the geometries of every space of a tree share: the order its spatial nodes are filled in, and what it culls.
+/// What the geometries of every space of a tree share: what the tree culls.
 pub struct WhatEverySpaceOfTreeShares {
-    spatial_dependency_order: Vec<u32>,
     culling: TreeCullingScratch,
 }
 
@@ -892,23 +926,18 @@ impl WhatEverySpaceOfTreeShares {
             |clip| is_marked(clips_left_out, clip.0),
             |effect| is_marked(effects_left_out, effect.0),
         );
-        Rc::new(Self {
-            spatial_dependency_order: tree.spatial_dependency_order(),
-            culling,
-        })
-    }
-
-    pub(crate) fn spatial_dependency_order(&self) -> &[u32] {
-        &self.spatial_dependency_order
+        Rc::new(Self { culling })
     }
 }
 
 /// Where the content of one raster space lands in the space's raster coordinates under the scroll offsets of a frame:
 /// the transforms of the tree's spatial nodes with the anchors of the space's chain at their origin, what the tree
 /// culls, and the bounds of its clip chains.
-pub struct RasterSpaceGeometry {
-    pub raster_scroll_offsets: Vec<FloatPoint>,
-    pub world: Rc<WorldTransforms>,
+pub struct RasterSpaceGeometry<'a> {
+    pub raster_scroll_offsets: Rc<[FloatPoint]>,
+    /// Works out the transforms of the nodes it is asked for, of which a space reads those of its own content and the
+    /// chains above them.
+    pub world: Rc<WorldTransformsWorkedOutAsRead<'a>>,
     what_every_space_of_tree_shares: Rc<WhatEverySpaceOfTreeShares>,
     /// Empty for the viewport's space, which applies every clip.
     pub clips_left_to_composite: Rc<[bool]>,
@@ -916,11 +945,11 @@ pub struct RasterSpaceGeometry {
     pub(crate) rastered_affine_own_clip_bounds_by_clip: Vec<Option<FloatRect>>,
 }
 
-impl RasterSpaceGeometry {
+impl<'a> RasterSpaceGeometry<'a> {
     /// `viewport_to_raster_transform` maps the device pixels of the viewport into those of the raster. It is the
     /// identity wherever there is more than one space.
     pub fn new(
-        tree: &VisualContextTree,
+        tree: &'a VisualContextTree,
         spaces: &RasterSpaces,
         space: RasterSpaceIndex,
         scroll_offsets: &[FloatPoint],
@@ -928,14 +957,14 @@ impl RasterSpaceGeometry {
         what_every_space_of_tree_shares: &Rc<WhatEverySpaceOfTreeShares>,
     ) -> Self {
         debug_assert!(viewport_to_raster_transform == FloatMatrix4x4::identity() || spaces.len() == 1);
-        let raster_scroll_offsets = raster_scroll_offsets(spaces.spaces(), space, scroll_offsets);
-        let mut world = WorldTransforms::default();
-        world.fill(
+        let raster_scroll_offsets: Rc<[FloatPoint]> =
+            raster_scroll_offsets(spaces.spaces(), space, scroll_offsets).into();
+        let world = WorldTransformsWorkedOutAsRead::new(
             tree,
-            &what_every_space_of_tree_shares.spatial_dependency_order,
-            &raster_scroll_offsets,
+            raster_scroll_offsets.clone(),
             Some(viewport_to_raster_transform),
             spaces.spaces()[space.0].raster_root(),
+            EntriesWorkedOutAsRead::default(),
         );
         Self::with_world(
             tree,
@@ -947,13 +976,13 @@ impl RasterSpaceGeometry {
         )
     }
 
-    /// As `new`, with the world transforms that `new` fills for the space under `raster_scroll_offsets`.
-    pub(crate) fn with_world(
+    /// As `new`, with world transforms that hold what `new` fills for the space under `raster_scroll_offsets`.
+    pub fn with_world(
         tree: &VisualContextTree,
         spaces: &RasterSpaces,
         space: RasterSpaceIndex,
-        raster_scroll_offsets: Vec<FloatPoint>,
-        world: Rc<WorldTransforms>,
+        raster_scroll_offsets: Rc<[FloatPoint]>,
+        world: Rc<WorldTransformsWorkedOutAsRead<'a>>,
         what_every_space_of_tree_shares: &Rc<WhatEverySpaceOfTreeShares>,
     ) -> Self {
         let clips_left_to_composite = if space == RasterSpaceIndex::VIEWPORT {
@@ -974,8 +1003,8 @@ impl RasterSpaceGeometry {
     /// composited.
     pub(crate) fn with_world_leaving_clips_to_composite(
         tree: &VisualContextTree,
-        raster_scroll_offsets: Vec<FloatPoint>,
-        world: Rc<WorldTransforms>,
+        raster_scroll_offsets: Rc<[FloatPoint]>,
+        world: Rc<WorldTransformsWorkedOutAsRead<'a>>,
         what_every_space_of_tree_shares: &Rc<WhatEverySpaceOfTreeShares>,
         clips_left_to_composite: Rc<[bool]>,
     ) -> Self {
@@ -1022,7 +1051,7 @@ impl RasterSpaceGeometry {
                 .what_every_space_of_tree_shares
                 .culling
                 .context_culls_everything(context)
-            || self.world.backface_culled[context.spatial.0 as usize]
+            || self.world.is_backface_culled(context.spatial)
     }
 
     /// Where content of `context` can show in the space's raster coordinates, antialiased: drawn within `drawn_within`

@@ -239,7 +239,7 @@ public:
 
     Translator* translator() { return m_translator.ptr(); }
     void set_translator(OwnPtr<Translator>);
-    MicrophoneAuthorizer& microphone_authorizer();
+    CaptureAuthorizer& capture_authorizer();
     DefaultBrowser& default_browser();
     static FontService& font_service() { return *the().m_font_service; }
     static FontServiceHost& font_service_host() { return *the().m_font_service_host; }
@@ -311,6 +311,7 @@ public:
     void appearance_changed(Badge<ApplicationSettingsObserver>);
     void tab_settings_changed(Badge<ApplicationSettingsObserver>);
     void languages_changed(Badge<ApplicationSettingsObserver>);
+    void global_privacy_control_changed(Badge<ApplicationSettingsObserver>);
 
     // The spoofing choices in effect: what every page and worker reports from its navigator.
     String user_agent_string() const;
@@ -326,6 +327,8 @@ public:
     void permissions_changed(Badge<ApplicationPermissionManagerObserver>, PermissionManager const&);
 
     bool content_blocking_enabled() const;
+    // The canonical hosts of the sites the user turned content blocking off for.
+    HashTable<String> sites_without_content_blocking() const;
     bool has_content_blocking_rules() const;
     void apply_content_blocking_policy(WebContentPage&);
     void content_blocker_settings_changed(Badge<ApplicationSettingsObserver>);
@@ -359,6 +362,7 @@ public:
     static ProcessManager& process_manager() { return *the().m_process_manager; }
 #if defined(AK_OS_WINDOWS)
     static IPC::HandleBrokerServer& handle_broker_server() { return *the().m_handle_broker_server; }
+    static HelperOutputRelay& helper_output_relay() { return *the().m_helper_output_relay; }
 #endif
 
 #if defined(AK_OS_MACOS)
@@ -414,7 +418,7 @@ public:
     void update_compositor_viewport(Web::CompositorContextId, Gfx::IntSize viewport_size, double device_pixel_ratio, Compositing::WindowResizingInProgress = Compositing::WindowResizingInProgress::No);
     void update_compositor_ui_overlays(Web::CompositorContextId, Compositing::UIOverlays const&);
     void update_compositor_high_dynamic_range_surfaces();
-    void update_compositor_display_metadata(Web::CompositorContextId, Optional<u64> display_id, double refresh_rate);
+    void update_compositor_display_metadata(Web::CompositorContextId, Optional<u64> display_id, double refresh_rate, Optional<float> high_dynamic_range_headroom);
     void update_compositor_context_visibility(Web::CompositorContextId, Web::HTML::VisibilityState);
     void update_compositor_context_presents_from_cpu_memory(Web::CompositorContextId, bool);
     void update_compositor_context_scales_frames_to_fit(Web::CompositorContextId, bool);
@@ -598,7 +602,7 @@ protected:
     virtual void create_platform_options(BrowserOptions&, RequestServerOptions&, WebContentOptions&) { }
     virtual void create_platform_actions() { }
     virtual Core::EventLoop& create_platform_event_loop();
-    virtual NonnullOwnPtr<MicrophoneAuthorizer> create_microphone_authorizer();
+    virtual NonnullOwnPtr<CaptureAuthorizer> create_capture_authorizer();
     virtual NonnullOwnPtr<DefaultBrowser> create_default_browser();
 
     virtual bool should_coordinate_browser_process() const { return true; }
@@ -654,6 +658,7 @@ private:
     ErrorOr<void> launch_devtools_server();
     // Returns whether the combined rules changed.
     ErrorOr<bool> load_content_blocker_lists();
+    void install_content_blocker_rules_in_ui_process();
     void apply_content_blocker_settings();
     void rebuild_content_blocker_list_paths();
     // Reads what the profile keeps of its extensions, from the first format of extensions.json too.
@@ -702,6 +707,8 @@ private:
     void schedule_permission_expiry();
 
     void initialize_page_options();
+
+    void update_ui_process_loader_config();
 
     WebDriverBrowserConnection* webdriver_browser_connection();
 
@@ -928,18 +935,20 @@ private:
     HashTable<int> m_unrestricted_request_server_clients;
 
     // Whether a RequestServer client may use cookies in the given context for a request for url.
-    bool request_server_client_may_use_cookies_in(int client_id, URL::URL const&, Optional<HTTP::Cookie::PartitionContext> const&) const;
+    bool request_server_client_may_use_cookies_in(int client_id, Optional<HTTP::Cookie::PartitionContext> const&) const;
 
     OwnPtr<Core::GeolocationProvider> m_geolocation_provider;
     OwnPtr<SpellChecker> m_spell_checker;
     OwnPtr<Translator> m_translator;
-    OwnPtr<MicrophoneAuthorizer> m_microphone_authorizer;
+    OwnPtr<CaptureAuthorizer> m_capture_authorizer;
     OwnPtr<DefaultBrowser> m_default_browser;
     OwnPtr<Core::TimeZoneWatcher> m_time_zone_watcher;
 
     Core::EventLoop* m_event_loop { nullptr };
 #if defined(AK_OS_WINDOWS)
     OwnPtr<IPC::HandleBrokerServer> m_handle_broker_server;
+    // NB: This is declared before the processes that write to it, so it prints what they wrote once they are gone.
+    OwnPtr<HelperOutputRelay> m_helper_output_relay;
 #endif
     OwnPtr<ProcessManager> m_process_manager;
     OwnPtr<TabDiscarder> m_tab_discarder;

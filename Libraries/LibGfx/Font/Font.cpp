@@ -111,6 +111,11 @@ FontPixelMetrics Font::compute_pixel_metrics() const
         metrics.cap_height = static_cast<float>(extents.y_bearing) * m_pixel_size / static_cast<float>(y_scale);
     }
 
+    // https://learn.microsoft.com/en-us/typography/opentype/spec/base
+    hb_position_t alphabetic_baseline = 0;
+    if (hb_ot_layout_get_baseline(m_harfbuzz_font, HB_OT_LAYOUT_BASELINE_TAG_ROMAN, HB_DIRECTION_LTR, HB_OT_TAG_DEFAULT_SCRIPT, HB_OT_TAG_DEFAULT_LANGUAGE, &alphabetic_baseline))
+        metrics.alphabetic_baseline = static_cast<float>(alphabetic_baseline) / text_shaping_resolution;
+
     // https://drafts.csswg.org/css-values-4/#ch
     // The advance of the glyph that shaping uses for "0". In the cases where it is impossible or impractical to
     // determine the measure of the "0" glyph, it must be assumed to be 0.5em wide.
@@ -417,7 +422,7 @@ bool Font::is_emoji_font() const
         //       AFAIK there is no definitive way to know this from the font data itself.
 
         // 1. If the family name contains "emoji", it's probably an emoji font.
-        bool name_contains_emoji = family().bytes_as_string_view().contains("emoji"sv);
+        bool name_contains_emoji = family().view().contains(u"emoji"sv);
 
         // 2. Check for color font tables and absence of regular text glyphs.
         auto* hb_font = harfbuzz_font();
@@ -466,6 +471,7 @@ extern "C" void ladybird_gfx_font_snapshot(void const* font, Gfx::FFI::FfiFontSn
         .line_gap = metrics.line_gap,
         .x_height = metrics.x_height,
         .cap_height = metrics.cap_height,
+        .alphabetic_baseline = metrics.alphabetic_baseline,
         .zero_advance = metrics.advance_of_ascii_zero,
         .average_character_advance = metrics.average_character_advance,
         .maximum_character_advance = metrics.maximum_character_advance,

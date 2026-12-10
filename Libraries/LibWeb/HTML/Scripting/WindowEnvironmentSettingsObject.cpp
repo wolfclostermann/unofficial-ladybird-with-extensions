@@ -5,7 +5,6 @@
  */
 
 #include <LibGC/Heap.h>
-#include <LibWeb/Bindings/Intrinsics.h>
 #include <LibWeb/Bindings/PrincipalHostDefined.h>
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/DOM/Document.h>
@@ -29,21 +28,21 @@ WindowEnvironmentSettingsObject::WindowEnvironmentSettingsObject(Window& window,
 
 WindowEnvironmentSettingsObject::~WindowEnvironmentSettingsObject() = default;
 
-void WindowEnvironmentSettingsObject::visit_edges(JS::Cell::Visitor& visitor)
+void WindowEnvironmentSettingsObject::visit_edges(GC::Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
     visitor.visit(m_window);
 }
 
 // https://html.spec.whatwg.org/multipage/window-object.html#set-up-a-window-environment-settings-object
-void WindowEnvironmentSettingsObject::setup(Page& page, URL::URL const& creation_url, NonnullOwnPtr<JS::ExecutionContext> execution_context, GC::Ptr<Environment> reserved_environment, URL::URL top_level_creation_url, URL::Origin top_level_origin, Optional<u64> agent_cluster_id, CrossOriginIsolationMode agent_cluster_cross_origin_isolation_mode, Optional<EnvironmentId> environment_id)
+void WindowEnvironmentSettingsObject::setup(Page& page, URL::URL const& creation_url, NonnullOwnPtr<JS::ExecutionContext> execution_context, GC::Ptr<BrowsingContext> target_browsing_context, URL::URL top_level_creation_url, URL::Origin top_level_origin, Optional<u64> agent_cluster_id, CrossOriginIsolationMode agent_cluster_cross_origin_isolation_mode, Optional<EnvironmentId> environment_id)
 {
     // 1. Let realm be the value of execution context's Realm component.
     auto realm = execution_context->realm();
     VERIFY(realm);
 
     // 2. Let window be realm's global object.
-    auto* window = window_from_global_object(realm->global_object());
+    auto* window = Bindings::window_from_global_object(realm->global_object());
     VERIFY(window);
 
     // 3. Let settings object be a new environment settings object whose algorithms are defined as follows:
@@ -53,25 +52,16 @@ void WindowEnvironmentSettingsObject::setup(Page& page, URL::URL const& creation
     settings_object->m_agent_cluster_cross_origin_isolation_mode = agent_cluster_cross_origin_isolation_mode;
 
     // 4. If reservedEnvironment is non-null, then:
-    if (reserved_environment) {
-        // FIXME:    1. Set settings object's id to reservedEnvironment's id,
-        //              target browsing context to reservedEnvironment's target browsing context,
-        //              and active service worker to reservedEnvironment's active service worker.
-        settings_object->id = reserved_environment->id;
-        settings_object->target_browsing_context = reserved_environment->target_browsing_context;
-
-        // 2. Set reservedEnvironment's id to the empty string.
-        reserved_environment->id = {};
-    }
-
-    // 5. Otherwise, set settings object's id to a new unique opaque string, settings object's target browsing context to
-    //    null, and settings object's active service worker to null.
-    else {
-        // AD-HOC: An id the UI process already learned stands in for the new unique opaque string.
-        settings_object->id = environment_id.has_value() ? environment_id.release_value() : EnvironmentId::generate();
-        settings_object->target_browsing_context = nullptr;
-        // FIXME: Set settings object's active service worker to null.
-    }
+    //    1. Set settings object's id to reservedEnvironment's id, target browsing context to reservedEnvironment's
+    //       target browsing context, and active service worker to reservedEnvironment's active service worker.
+    //    2. Set reservedEnvironment's id to the empty string.
+    // NB: The Hub sends the reserved environment's ID and the agent already holds its target browsing context.
+    // FIXME: Use the reserved environment's active service worker, if any.
+    // 5. Otherwise, set settings object's id to a new unique opaque string, settings object's target browsing context
+    //    to null, and settings object's active service worker to null.
+    // NB: The Hub can also assign an ID without reserving the environment.
+    settings_object->id = environment_id.has_value() ? environment_id.release_value() : EnvironmentId::generate();
+    settings_object->target_browsing_context = target_browsing_context;
 
     // 6. Set settings object's creation URL to creationURL,
     //    settings object's top-level creation URL to topLevelCreationURL,
@@ -81,9 +71,8 @@ void WindowEnvironmentSettingsObject::setup(Page& page, URL::URL const& creation
     settings_object->top_level_origin = move(top_level_origin);
 
     // 7. Set realm's [[HostDefined]] field to settings object.
-    // Non-Standard: We store the ESO next to the web intrinsics in a custom HostDefined object
-    auto intrinsics = realm->create<Bindings::Intrinsics>(*realm);
-    realm->set_host_defined(Bindings::create_principal_host_defined(settings_object, intrinsics, page));
+    // Non-Standard: We store the ESO in a custom HostDefined object
+    realm->set_host_defined(Bindings::create_principal_host_defined(settings_object, page));
     Bindings::cache_global_object_wrapper(*realm);
 
     // Non-Standard: We cannot fully initialize window object until *after* the we set up

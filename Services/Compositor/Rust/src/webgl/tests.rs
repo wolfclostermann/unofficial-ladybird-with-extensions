@@ -31,6 +31,7 @@ const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 fn options(webgl2: bool) -> ContextOptions {
     ContextOptions {
         webgl2,
+        alpha: true,
         depth: true,
         stencil: false,
         antialias: true,
@@ -651,6 +652,29 @@ fn a_string_ends_with_a_nul_and_a_shader_source_is_passed_with_its_length() {
     );
 }
 
+#[test]
+fn empty_data_lies_inside_its_record() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let no_varyings = InlineData::Bytes(&[]);
+    let transform_feedback_varyings = record_of(
+        &commands::TransformFeedbackVaryings {
+            program: 0,
+            count: 0,
+            varyings: DataSpan::following::<commands::TransformFeedbackVaryings>(no_varyings),
+            buffer_mode: 0,
+        },
+        no_varyings,
+    );
+    take_calls();
+    replay(&mut contexts, &host, canvas_id, &[transform_feedback_varyings], &[]).unwrap();
+    assert!(
+        take_calls()
+            .iter()
+            .any(|call| call.starts_with("glTransformFeedbackVaryings("))
+    );
+}
+
 fn sync_call<R: libcompositing_rust::webgl::wire::SyncRequest>(
     contexts: &mut WebGLContexts,
     host: &FakeHost,
@@ -757,6 +781,8 @@ fn the_errors_of_the_compositor_are_collected_before_those_of_gl() {
         objects: &mut context.objects,
         stashed_errors: &mut context.stashed_errors,
         defaults: host.defaults.get(),
+        alpha: context.alpha,
+        page_color_mask: &mut context.page_color_mask,
         image_sources: &[],
         payload_in_shared_memory: None,
     };

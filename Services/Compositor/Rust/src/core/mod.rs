@@ -29,7 +29,7 @@ use libcompositing_rust::ipc_types::Compositing_ContextVisibility as ContextVisi
 use libcompositing_rust::scrolling::{CompositorContextId, DisplayList, KeyboardScrollState, ScrollStateSnapshot};
 use libcompositing_rust::time::MonotonicTime;
 use libcompositing_rust::visual_context::VisualContextTree;
-use libgfx_rust::{FloatPoint, IntSize};
+use libgfx_rust::{FloatPoint, IntPoint, IntSize};
 use presenting::{GpuBackend, PendingAsyncPresent, PresentationCapabilities};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -500,6 +500,7 @@ impl CompositorCore {
         context_id: CompositorContextId,
         display_id: Option<u64>,
         refresh_rate: f64,
+        high_dynamic_range_headroom: Option<f32>,
         now: MonotonicTime,
     ) {
         let _entered = self.enter();
@@ -508,11 +509,16 @@ impl CompositorCore {
         let Some(presenting) = self.presenting_of(context_id) else {
             return;
         };
-        let pending_present_frame_scheduled = {
+        let (pending_present_frame_scheduled, headroom_changed) = {
             let mut presenting = presenting.borrow_mut();
+            let previous_headroom = presenting.quantized_high_dynamic_range_headroom();
+            presenting.display_high_dynamic_range_headroom = high_dynamic_range_headroom;
             presenting.display_id = display_id;
             presenting.display_refresh_rate = refresh_rate;
-            presenting.pending_present_frame_scheduled()
+            (
+                presenting.pending_present_frame_scheduled(),
+                previous_headroom != presenting.quantized_high_dynamic_range_headroom(),
+            )
         };
         if pending_present_frame_scheduled {
             self.schedule_pending_present_frame(context_id, now);
@@ -521,6 +527,9 @@ impl CompositorCore {
             .set_maximum_display_refresh_rate(self.maximum_display_refresh_rate());
         // The contexts nested in it that know no display of their own are shown on its display too.
         self.resume_display_ticks_of_contexts_nested_in(context_id, now);
+        if headroom_changed && self.window_server_may_show_high_dynamic_range.get() {
+            self.present_current_frame(context_id, now);
+        }
         self.finish_entry(now);
     }
 
@@ -672,11 +681,12 @@ impl CompositorCore {
         &self,
         context_id: CompositorContextId,
         target: &Rc<PaintingSurface>,
+        origin: IntPoint,
         now: MonotonicTime,
     ) -> bool {
         let _entered = self.enter();
 
-        let painted = self.paint_screenshot_inner(context_id, target, now);
+        let painted = self.paint_screenshot_inner(context_id, target, origin, now);
         self.finish_entry(now);
         painted
     }
@@ -960,8 +970,7 @@ impl CompositorCore {
         if presents_on_display {
             self.publish_pending_async_scroll_updates(context);
             let needs_frame = context.borrow_mut().visual_animations_need_frame(now);
-            if needs_frame {
-                context.borrow_mut().advance_visual_animations(frame_time);
+            if needs_frame && context.borrow_mut().advance_visual_animations(frame_time) {
                 present_with_this_tick(None);
             }
             if context.borrow_mut().advance_overlay_fades(frame_time) {
@@ -989,6 +998,8 @@ impl CompositorCore {
     ) -> bool {
         if let Some(frame) = result.frame_to_present {
             self.request_present(context_id, &frame);
+            self.raster
+                .did_receive_input_that_next_frame_shows(self.display_of(context_id).0);
         }
         self.publish_pending_async_scroll_updates(context);
         if result.should_request_rendering_update {

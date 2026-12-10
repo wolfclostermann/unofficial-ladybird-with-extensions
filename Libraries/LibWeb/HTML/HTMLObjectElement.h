@@ -31,8 +31,8 @@ class HTMLObjectElement final
 public:
     virtual ~HTMLObjectElement() override;
 
-    virtual void form_associated_element_attribute_changed(Utf16FlyString const& name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_) override;
-    virtual void form_associated_element_was_removed(DOM::Node*) override;
+    virtual void attribute_changed(Utf16FlyString const& name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_) override;
+    virtual void removed_from(IsSubtreeRoot, DOM::Node* old_ancestor, DOM::Node& old_root) override;
 
     Utf16String type() const { return get_attribute_value(HTML::AttributeNames::type); }
 
@@ -44,13 +44,6 @@ public:
     // which that document's layout works out and hands over here. Nothing if that document element is no <svg>.
     CSS::SizeWithAspectRatio const& natural_size_of_content_document() const { return m_natural_size_of_content_document; }
     void set_natural_size_of_content_document(CSS::SizeWithAspectRatio const&);
-
-    // ^FormAssociatedElement
-    virtual bool is_form_associated_element() const override { return true; }
-
-    // ^FormAssociatedElement
-    // https://html.spec.whatwg.org/multipage/forms.html#category-listed
-    virtual bool is_listed() const override { return true; }
 
     // ^EventTarget
     virtual bool is_focusable() const override
@@ -84,8 +77,12 @@ private:
     // ^DOM::Element
     virtual i32 default_tab_index_value() const override;
 
+    virtual void finalize() override;
+
     // ^Layout::ImageProvider
     virtual GC::Ptr<DecodedImageData> decoded_image_data() const override { return image_data(); }
+    virtual DOM::Element const* element_showing_image() const override { return this; }
+    virtual bool decoded_image_data_may_be_rendered() const override;
 
     GC::Ptr<DecodedImageData> image_data() const;
 

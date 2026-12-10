@@ -8,7 +8,9 @@ import argparse
 import importlib
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -42,6 +44,8 @@ def process_rows():
 
 
 def crash_helper(webdriver_pid, process_name):
+    if os.name == "nt":
+        raise NotImplementedError("Crashing a helper from outside is not implemented on Windows")
     children = {}
     for pid, parent, executable, arguments in process_rows():
         children.setdefault(parent, []).append((pid, executable, arguments))
@@ -60,8 +64,24 @@ def crash_helper(webdriver_pid, process_name):
     os.kill(targets[0], signal.SIGSEGV)
 
 
+def remove_directory_once_released(path):
+    deadline = time.monotonic() + webdriver_helpers.EVENT_TIMEOUT_SECONDS
+    while os.path.exists(path):
+        for directory, _, names in os.walk(path):
+            for name in names:
+                os.chmod(os.path.join(directory, name), stat.S_IWRITE)
+        try:
+            shutil.rmtree(path)
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 def run_test(webdriver_binary, process_name):
-    with tempfile.TemporaryDirectory(prefix="ladybird-crash-report-") as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="ladybird-crash-report-", ignore_cleanup_errors=os.name == "nt"
+    ) as temporary:
         environment = os.environ.copy()
         for variable, directory in (
             ("XDG_DATA_HOME", "data"),
@@ -133,9 +153,14 @@ def run_test(webdriver_binary, process_name):
             ), reports[0].name
             assert f"Process: {process_name}\n" in text, text
             assert re.search(r"^Crashed at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", text, re.MULTILINE), text
-            captured_signal = re.search(r"^Captured signal: (.+)$", text, re.MULTILINE)
-            assert captured_signal is not None, text
-            assert f"Termination signal: {captured_signal.group(1)}\n" in text, text
+            if os.name == "nt":
+                captured_exception = re.search(r"^Captured exception: (.+)$", text, re.MULTILINE)
+                assert captured_exception is not None, text
+                assert f"Termination exception: {captured_exception.group(1)}\n" in text, text
+            else:
+                captured_signal = re.search(r"^Captured signal: (.+)$", text, re.MULTILINE)
+                assert captured_signal is not None, text
+                assert f"Termination signal: {captured_signal.group(1)}\n" in text, text
             if process_name == "ladybird-render":
                 assert "Verification failed: false at Services/WebContent/WebDriverConnection.cpp:" in text, text
             else:
@@ -151,8 +176,11 @@ def run_test(webdriver_binary, process_name):
             assert re.search(r"^#\d+ [0-9a-f]{16,64} 0x[0-9a-f]+", text, re.MULTILINE), text
             assert "PRIVATE_CRASH" not in text, text
             assert temporary not in text and str(Path.home()) not in text, text
-            assert reports[0].stat().st_mode & 0o777 == 0o400
-            assert directory.stat().st_mode & 0o777 == 0o700
+            if os.name == "nt":
+                assert not reports[0].stat().st_mode & stat.S_IWRITE
+            else:
+                assert reports[0].stat().st_mode & 0o777 == 0o400
+                assert directory.stat().st_mode & 0o777 == 0o700
             webdriver_helpers.request(port, "DELETE", f"/session/{session}")
         finally:
             webdriver.terminate()
@@ -161,6 +189,8 @@ def run_test(webdriver_binary, process_name):
             except subprocess.TimeoutExpired:
                 webdriver.kill()
                 webdriver.wait()
+    if os.name == "nt":
+        remove_directory_once_released(temporary)
 
 
 if __name__ == "__main__":

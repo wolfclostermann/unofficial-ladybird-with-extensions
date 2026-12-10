@@ -15,6 +15,10 @@
 
 use core::cell::UnsafeCell;
 
+#[cfg(not(test))]
+use super::element_kind_facts::HTML_ELEMENT_IS_FORM_ASSOCIATED;
+#[cfg(not(test))]
+use super::element_kind_facts::ladybird_html_element_categories;
 use super::element_steps;
 use super::prefix::WrappablePrefix;
 
@@ -69,6 +73,15 @@ impl NodeClassId {
         ladybird_dom_node_class_steps[self.index()]
     }
 
+    /// The subtree name filter bits of the local names that the attribute change steps of the C++ class act on for an
+    /// attribute without a namespace, beyond those of every element and every HTML element: all of them, but for a
+    /// class that lists the names, see GC::CellConstructionHook in DOM/Node.h. A name whose bit is not set is surely
+    /// none of those, while a name whose bit is set may be one.
+    #[inline(always)]
+    pub(super) fn cxx_attribute_change_name_mask(self) -> u64 {
+        ladybird_dom_node_class_attribute_change_name_masks[self.index()]
+    }
+
     /// What C++ works out of the class for Rust, which defines its objects.
     #[inline(always)]
     pub fn facts(self) -> NodeClassFacts {
@@ -90,10 +103,11 @@ impl NodeClassId {
 // The steps of a class of nodes, a bit each in the class's entry of ladybird_dom_node_class_steps, which say whether
 // the C++ class has steps beyond those of DOM::Node, DOM::Element and HTML::HTMLElement, which libweb_rust knows to do
 // nothing for some nodes, or knows otherwise. DOM/NodeClassSteps.cpp works them out from the overrides of each class
-// as it compiles. A form-associated class has the steps of a form-associated element, which HTML::HTMLElement runs.
+// as it compiles.
 //
 // CLASS_STEPS holds the same bits for the steps a class has in C++ or in Rust, the latter from the steps Rust runs for
-// the class, see element_steps.rs. Where a step does nothing for a class without one, a single test of its bit there
+// the class, see element_steps.rs. A form-associated class has the steps of a form-associated element there, which
+// HTML::HTMLElement runs. Where a step does nothing for a class without one, a single test of its bit there
 // tells, whichever language would run the step.
 
 /// Whether the class has insertion steps of its own, or is form-associated.
@@ -126,6 +140,13 @@ pub const NODE_CLASS_HAS_PRESENTATIONAL_HINTS: u16 = 1 << 7;
 /// Whether the C++ class works out the box its elements ask for, which C++ does as layout asks for it, see
 /// element_steps.rs.
 pub const NODE_CLASS_HAS_BOX_KIND: u16 = 1 << 8;
+/// Whether the class has adopting steps beyond those of every node, which only a class that overrides adopted_from()
+/// has.
+/// https://dom.spec.whatwg.org/#concept-node-adopt-ext
+pub const NODE_CLASS_HAS_ADOPTING_STEPS: u16 = 1 << 9;
+/// Whether the class has a reset algorithm, which only a class that overrides reset_algorithm() has in C++.
+/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-form-reset-control
+pub const NODE_CLASS_HAS_RESET_ALGORITHM: u16 = 1 << 10;
 
 #[cfg(not(test))]
 #[allow(non_upper_case_globals, reason = "the table is named as in C++")]
@@ -146,6 +167,20 @@ static ladybird_dom_node_class_steps: [u16; NODE_CLASS_ID_COUNT] = {
         | NODE_CLASS_HAS_ACTIVATION_BEHAVIOR;
     steps
 };
+
+#[cfg(not(test))]
+#[allow(non_upper_case_globals, reason = "the table is named as in C++")]
+unsafe extern "C" {
+    /// The subtree name filter bits of the local names that the attribute change steps of each C++ class of nodes act
+    /// on, by class id, which DOM/NodeClassSteps.cpp defines.
+    safe static ladybird_dom_node_class_attribute_change_name_masks: [u64; NODE_CLASS_ID_COUNT];
+}
+
+/// The unit tests take the attribute change steps of every class to act on every name.
+#[cfg(test)]
+#[allow(non_upper_case_globals, reason = "the table is named as in C++")]
+static ladybird_dom_node_class_attribute_change_name_masks: [u64; NODE_CLASS_ID_COUNT] =
+    [u64::MAX; NODE_CLASS_ID_COUNT];
 
 /// The NODE_CLASS_HAS_* bits of each class of nodes, by class id, for the steps it has in C++ or in Rust: those of the
 /// steps Rust runs for it, to which add_cxx_class_steps() adds those of its C++ class as C++ registers its hooks,
@@ -171,7 +206,8 @@ static CLASS_STEPS: ClassSteps = ClassSteps(UnsafeCell::new({
     steps
 }));
 
-/// Adds the NODE_CLASS_HAS_* bits of each C++ class to CLASS_STEPS.
+/// Adds the NODE_CLASS_HAS_* bits of each C++ class to CLASS_STEPS, and those of the steps of a form-associated element,
+/// which HTML::HTMLElement runs, to those of each form-associated class.
 ///
 /// # Safety
 ///
@@ -182,6 +218,12 @@ pub(super) unsafe fn add_cxx_class_steps() {
     let steps = unsafe { &mut *CLASS_STEPS.0.get() };
     for (index, steps) in steps.iter_mut().enumerate() {
         *steps |= ladybird_dom_node_class_steps[index];
+        if ladybird_html_element_categories[index] & HTML_ELEMENT_IS_FORM_ASSOCIATED != 0 {
+            *steps |= NODE_CLASS_HAS_INSERTION_STEPS
+                | NODE_CLASS_HAS_REMOVING_STEPS
+                | NODE_CLASS_HAS_MOVING_STEPS
+                | NODE_CLASS_HAS_ATTRIBUTE_CHANGE_STEPS;
+        }
     }
 }
 

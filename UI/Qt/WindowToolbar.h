@@ -115,6 +115,7 @@ public:
     void show_extension_button_menu(String const& extension_id, QPoint global_position);
     void show_extensions_popover();
     void extension_popup_did_request_size(u64 view_id, Gfx::IntSize);
+    void update_home_button();
 
 private:
     ExtensionActionButton* extension_button(String const& extension_id) const;
@@ -192,14 +193,15 @@ private:
     QToolButton* m_maximize_window_button { nullptr };
     QToolButton* m_close_window_button { nullptr };
 
-    ActionBinding m_navigate_back_action { *this, IncludeActionIcon::No };
-    ActionBinding m_navigate_forward_action { *this, IncludeActionIcon::No };
-    ActionBinding m_zoom_level_action { *this, IncludeActionIcon::No };
+    ActionBinding m_navigate_back_action { *this };
+    ActionBinding m_navigate_forward_action { *this };
+    ActionBinding m_zoom_level_action { *this };
     QAction* m_reload_action { nullptr };
     QAction* m_reload_bypassing_cache_action { nullptr };
     QAction* m_stop_action { nullptr };
-    QAction* m_open_downloads_page_action { nullptr };
     ReloadButton* m_reload_button { nullptr };
+    QAction* m_home_action { nullptr };
+    QToolButton* m_home_button { nullptr };
 
     DownloadsButton* m_downloads_button { nullptr };
     QPointer<DownloadsPopover> m_downloads_popover;

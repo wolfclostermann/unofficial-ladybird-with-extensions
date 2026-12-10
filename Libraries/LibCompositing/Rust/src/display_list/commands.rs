@@ -1349,13 +1349,15 @@ pub struct PaintVectorImage {
     // Whether a raster of the records can differ from replaying them in place: they draw content that changes under
     // them.
     pub requires_direct_replay: bool,
+    pub apply_force_dark: bool,
 }
 display_list_record_fields!(PaintVectorImage {
     vector_image_id,
     rect,
     recorded_size,
     records,
-    requires_direct_replay
+    requires_direct_replay,
+    apply_force_dark
 });
 
 impl DisplayListCommand for PaintVectorImage {
@@ -1485,6 +1487,7 @@ pub struct CompositorScrollbar {
     pub min_scroll_offset: f32,
     pub max_scroll_offset: f32,
     pub vertical: bool,
+    pub ignores_pointer_input: bool,
 }
 display_list_record_fields!(CompositorScrollbar {
     scroll_node_index,
@@ -1496,7 +1499,8 @@ display_list_record_fields!(CompositorScrollbar {
     expanded_scroll_size,
     min_scroll_offset,
     max_scroll_offset,
-    vertical
+    vertical,
+    ignores_pointer_input
 });
 display_list_command_drawing_no_known_rect!(CompositorScrollbar);
 
@@ -1564,13 +1568,15 @@ ffi_enum_bytes!(Canvas2DPatternRepetition as u8);
 
 /// The fill or stroke style of a 2D canvas draw. Only the fields of its kind are read: the color, the points and the
 /// radii of a gradient, which are in the coordinates the draw is transformed from, or the image of a pattern. A
-/// pattern without an image is one whose image was not available when script created it.
+/// pattern without an image is one whose image was not available when script created it. A pattern samples its image
+/// with the nearest neighbor where the context has image smoothing disabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Canvas2DPaint {
     pub kind: Canvas2DPaintKind,
     pub pattern_repetition: Canvas2DPatternRepetition,
     pub pattern_has_image: bool,
+    pub pattern_smoothing_disabled: bool,
     pub color: Color,
     pub start_point: FloatPoint,
     pub end_point: FloatPoint,
@@ -1585,6 +1591,7 @@ display_list_record_fields!(Canvas2DPaint {
     kind,
     pattern_repetition,
     pattern_has_image,
+    pattern_smoothing_disabled,
     color,
     start_point,
     end_point,

@@ -7,8 +7,9 @@
 
 #pragma once
 
+#include <LibGC/Cell.h>
 #include <LibGC/CellAllocator.h>
-#include <LibJS/Heap/Cell.h>
+#include <LibGC/Function.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 
@@ -20,8 +21,8 @@ enum class OperationReturnsPromise : u8 {
 };
 
 // https://webidl.spec.whatwg.org/#idl-callback-interface
-class WEB_API CallbackType final : public JS::Cell {
-    GC_CELL(CallbackType, JS::Cell);
+class WEB_API CallbackType final : public GC::Cell {
+    GC_CELL(CallbackType, GC::Cell);
     GC_DECLARE_ALLOCATOR(CallbackType);
 
 public:
@@ -56,5 +57,12 @@ private:
 // The callback that script passes in as callback: the incumbent settings object is its callback context, and the current
 // realm, the realm of the script that passed it, its callback realm.
 WEB_API GC::Ref<CallbackType> create_callback_from_script(JS::VM&, JS::Object& callback, OperationReturnsPromise = OperationReturnsPromise::No);
+
+// NB: A callback for the event listeners and the observers that LibWeb creates for itself, whose object is a built-in
+//     function in the realm of the settings object, which is its callback context. The Rust bindings create it, see
+//     Bindings/Rust/src/webidl/callback_type.rs. When called, the function runs the steps with the event that its first
+//     argument is the wrapper of, or with null if it is not one.
+using NativeCallbackSteps = GC::Function<void(DOM::Event*)>;
+WEB_API GC::Ref<CallbackType> create_native_callback(HTML::EnvironmentSettingsObject&, GC::Ref<NativeCallbackSteps>);
 
 }
