@@ -202,9 +202,12 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_window(Web::H
         initial_state = static_cast<View const&>(*related_view).initial_state_for_related_view();
     else if (auto active_view = active_web_view(); active_view.has_value())
         initial_state = static_cast<View&>(*active_view).initial_state_for_related_view();
-    auto& view = const_cast<Application&>(*this).create_view(move(initial_state));
-    ui->async_app_open_view_in_new_window(view.view_id(), view.is_private(), hints);
-    return view;
+    // NB: A new window's view opens a new page as a new tab's does.
+    auto* view = const_cast<Application&>(*this).create_view_for_new_tab(move(initial_state));
+    if (!view)
+        return {};
+    ui->async_app_open_view_in_new_window(view->view_id(), view->is_private(), hints);
+    return *view;
 }
 
 // NB: Which window a tab goes to must not depend on what is active once the UI reads the message. A tab must stay in
