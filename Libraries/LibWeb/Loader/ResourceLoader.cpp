@@ -425,13 +425,13 @@ void ResourceLoader::handle_extension_load_request(Fetch::Engine::NetworkLoadReq
 
     auto const& url = request.url().value();
 
-    FileRequest file_request(url.serialize().to_byte_string(), [on_file, on_error, url](ErrorOr<i32> file_or_error) mutable {
+    FileRequest file_request(url.serialize().to_byte_string(), [on_file, on_error, url](ErrorOr<Core::Handle> file_or_error) mutable {
         if (file_or_error.is_error()) {
             on_error(ByteString::formatted("{}", file_or_error.error()));
             return;
         }
 
-        auto maybe_file = Core::File::adopt_fd(file_or_error.value(), Core::File::OpenMode::Read);
+        auto maybe_file = Core::File::adopt_handle(file_or_error.release_value(), Core::File::OpenMode::Read);
         if (maybe_file.is_error()) {
             on_error(ByteString::formatted("{}", maybe_file.error()));
             return;
