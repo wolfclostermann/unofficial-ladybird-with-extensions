@@ -6,6 +6,8 @@
 
 #include <LibGC/Heap.h>
 #include <LibJS/Runtime/Object.h>
+#include <LibJS/Runtime/Realm.h>
+#include <LibJS/Runtime/VM.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 
@@ -59,7 +61,7 @@ GC::Ref<CallbackType> create_callback_from_script(JS::VM& vm, JS::Object& callba
 {
     auto* current_realm = vm.current_realm();
     auto& callback_realm = current_realm ? *current_realm : callback.shape().realm();
-    return vm.heap().allocate<CallbackType>(callback, HTML::principal_realm_settings_object(HTML::incumbent_realm()), callback_realm, operation_returns_promise);
+    return vm.heap().allocate<CallbackType>(callback, HTML::incumbent_settings_object(), callback_realm, operation_returns_promise);
 }
 
 void CallbackType::visit_edges(Cell::Visitor& visitor)
