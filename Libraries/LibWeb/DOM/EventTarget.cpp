@@ -57,6 +57,15 @@
 
 namespace Web::Bindings {
 
+// The realm of the callback's own function, which is in the world of the script that made it. Event dispatch reads it to
+// keep events and their listeners in one wrapper world.
+JS::Realm* callback_realm(WebIDL::CallbackType* callback)
+{
+    if (!callback)
+        return nullptr;
+    return &callback->associated_realm();
+}
+
 HTML::Window* window_from_callback(WebIDL::CallbackType& callback)
 {
     auto& realm = callback.associated_realm();
