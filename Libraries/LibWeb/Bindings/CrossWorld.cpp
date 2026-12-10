@@ -28,6 +28,7 @@
 // The wrapper of the object that a wrapper of an interface implemented in Rust wraps in the wrapper world of the realm,
 // or null if the object is no such wrapper. The Rust bindings generated for those interfaces define it.
 extern "C" JSObject* web_rust_bindings_rewrap(void* realm, JSObject* object);
+extern "C" void web_bindings_react_to_pending_promise_without_handling(void* promise, JSValue on_fulfilled, JSValue on_rejected);
 
 namespace Web::Bindings {
 
@@ -172,8 +173,23 @@ private:
             return JS::js_undefined();
         });
 
-        // NB: PerformPromiseThen() reacts to the promise without reading its then(), which its world could replace.
-        source_promise.perform_then(JS::NativeFunction::create(realm, on_fulfilled_steps, 1), JS::NativeFunction::create(realm, on_rejected_steps, 1), nullptr);
+        // NB: The derived promise follows the source promise without reading its then(), which its world could replace,
+        //     and without handling it: reading the promise in another world must not change what script of its own
+        //     world observes, which still gets an unhandled rejection of it reported. A settled source promise is
+        //     followed at once, as a reaction to it would mark it as handled.
+        switch (source_promise.state()) {
+        case JS::Promise::State::Pending:
+            web_bindings_react_to_pending_promise_without_handling(&source_promise,
+                JS::HostABI::value_to_abi(JS::NativeFunction::create(realm, on_fulfilled_steps, 1)),
+                JS::HostABI::value_to_abi(JS::NativeFunction::create(realm, on_rejected_steps, 1)));
+            break;
+        case JS::Promise::State::Fulfilled:
+            WebIDL::resolve_promise(*capability, value_for_world(realm, source_promise.result()));
+            break;
+        case JS::Promise::State::Rejected:
+            MUST(JS::call(realm.vm(), *capability->reject(), JS::js_undefined(), value_for_world(realm, source_promise.result())));
+            break;
+        }
 
         auto& derived_promise = *capability->promise();
         m_target_world.set_derived_promise(source_promise, derived_promise);
