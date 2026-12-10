@@ -102,6 +102,75 @@ Work on the `web-extensions` branch, which lets Ladybird load unpacked Chrome ex
 - [x] `runtime.sendMessage` and `runtime.connect` reach every page of the extension (popup, pages in tabs, its frames
       in web pages), not only the background page. A port connects to every frame that takes it, as in Chromium.
 
+## uBlock Origin
+
+Start after merging upstream 2026.50.x (the fork is on 2026.48; the 2026.49.2 sync is in `ladybird-sync-49`). 2026.50
+changes where the hooks go:
+
+- The Hub now fetches every navigation, top-level and child frames, renderer- and browser-initiated, GET and POST
+  (`8e1d5692eaa`, `b6c21a1d2fe`, `5489bdca28a`, `d3a27e1f7d3`; `Libraries/LibWebView/NavigationLoader.cpp`,
+  `NavigationRequest.cpp`, `FetchController.cpp`), and checks navigation responses there (`2fa4eaeb070`). Rules and
+  events for `main_frame` / `sub_frame` can run in the same process as `ExtensionHost`, with no new IPC.
+- The built-in content blocker (adblock-rust) moved to `Libraries/LibFetch` (`be237df1bb8`), usable from processes
+  without LibWeb. A request-rule engine belongs beside it. Subresources are still checked in the renderer
+  (`ResourceLoader.cpp`, next to `ContentBlocker::the().is_filtered`).
+- Much of Fetch now runs in Rust (`995811d6a1d`, `dc9a9e2e4a4`, `1318c583576`, `21cf1b4a40e`): expect conflicts with
+  the fork's extension special cases in Fetch (host-permission CORS bypass, `chrome-extension:` loads).
+- IndexedDB results now come back in the calling world (`63afdb7a8fc`, `f0d83458722`).
+
+Target uBO Lite (Manifest V3, `declarativeNetRequest`) first: rules can be compiled and pushed to every process, as
+the built-in blocker's are, so checks stay synchronous. Full uBO (Manifest V2, blocking `webRequest`) needs a round
+trip to the background page for every request, and Chrome no longer supports Manifest V2.
+
+- [ ] List every `chrome.*` call uBO Lite and full uBO (Chromium MV2 build) make, from their current sources, and
+      check this list against it.
+- [ ] Check that YouTube plays well in the merged build without extensions; it is the main test site and is heavy.
+
+### uBO Lite: `declarativeNetRequest`
+
+- [ ] Rule engine (C++ or Rust, in LibFetch): conditions `urlFilter` (its `||`, `|`, `^`, `*` syntax),
+      `regexFilter` (RE2 syntax, `isUrlFilterCaseSensitive`), `requestDomains` / `excludedRequestDomains`,
+      `initiatorDomains` / `excludedInitiatorDomains`, `resourceTypes` / `excludedResourceTypes`, `requestMethods`,
+      `domainType`, `tabIds`; priorities and Chromium's action order (allow > allowAllRequests > block > upgradeScheme
+      > redirect within a priority, and across extensions).
+- [ ] Actions: `block`, `allow`, `allowAllRequests` (for a frame and everything in it), `upgradeScheme`, `redirect`
+      (`extensionPath`, `url`, `transform` including `queryTransform` for `removeparam`, `regexSubstitution`) and
+      `modifyHeaders` on request and response headers (uBO's `csp=` filters).
+- [ ] Static rulesets from `declarative_net_request.rule_resources`; `updateEnabledRulesets`, `getEnabledRulesets`,
+      `getAvailableStaticRuleCount`, `updateStaticRules` / `getDisabledRuleIds`.
+- [ ] Dynamic rules (persisted with the extension's storage) and session rules: `updateDynamicRules`,
+      `getDynamicRules`, `updateSessionRules`, `getSessionRules`; the `MAX_NUMBER_OF_*` and `GUARANTEED_*`
+      constants; `isRegexSupported`.
+- [ ] Push compiled rules to every WebContent (and the Hub for navigations), as the content blocker's rules are, and
+      update them when an extension changes its rules, is turned off or removed.
+- [ ] Check subresources in the renderer and navigations in the Hub; check every redirect hop again; WebSocket
+      handshakes (`websocket` type) and worker requests too.
+- [ ] Respect host permissions: `declarativeNetRequestWithHostAccess`, and redirects/header changes only on hosts the
+      extension may access, as in Chromium.
+- [ ] `setExtensionActionOptions({displayActionCountAsBadgeText})` and `getMatchedRules` / `onRuleMatchedDebug`
+      (needs `declarativeNetRequestFeedback`); stubs are enough at first.
+- [ ] Optimal / Complete modes: `scripting.registerContentScripts` with `world: 'MAIN'` at `document_start` must run
+      before the page's first script (YouTube's scriptlets depend on it); `getRegisteredContentScripts`,
+      `updateContentScripts`, `unregisterContentScripts`; procedural cosmetic filters' CSS from content scripts.
+- [ ] `permissions.request` for `<all_urls>` from uBO Lite's settings page, and per-site host permissions.
+- [ ] Test: install uBO Lite, try Basic / Optimal / Complete on a test page with known ads (add one to
+      `Tests/LibWebView/Extensions/`), then YouTube (video ads, Shorts, ads fetched after playback starts).
+- [ ] WebDriver test covering block, allow, redirect to an extension resource, `removeparam` and `modifyHeaders`.
+
+### Full uBO (Manifest V2), later
+
+- [ ] Blocking `webRequest`: `onBeforeRequest` (`cancel`, `redirectUrl`), `onBeforeSendHeaders`,
+      `onHeadersReceived` (`responseHeaders`) with `["blocking"]`; details with `tabId`, `frameId`, `parentFrameId`,
+      `type`, `initiator`, `requestId`, `method`. Subresource requests wait on the background page, so measure the
+      cost. Also makes Bitwarden's `onHeadersReceived` fire (see above).
+- [ ] Manifest V2 `tabs.executeScript` / `tabs.insertCSS` with `frameId`, `allFrames`, `runAt`, `matchAboutBlank`,
+      `cssOrigin: 'user'` and `code`.
+- [ ] Check `browserAction` icons (`imageData`), badge text and colours; `privacy.*` (no-op settings are enough);
+      `storage.managed` returning `{}`; `unlimitedStorage`; `webNavigation.getAllFrames` / `getFrame` /
+      `onCreatedNavigationTarget`.
+- [ ] Test the dashboard, logger and element picker (module scripts in extension pages, an extension frame inside a
+      web page).
+
 ## Housekeeping
 
 - [x] Keep the test extensions and pages (a toy extension, a Vimium test page) in the repo or another permanent
@@ -143,7 +212,3 @@ Work on the `web-extensions` branch, which lets Ladybird load unpacked Chrome ex
 - [ ] Installing the same `.zip` twice installs two copies, as each zip install gets a fresh ID (decision D15). Say in
       the install prompt when a zip extension of the same name is installed, and offer to replace it (its data is not
       kept) as well as to install another copy.
-
-## Out of scope
-
-- `declarativeNetRequest` / `webRequest`: only ad blockers need them, and ad blocking isn't planned.
