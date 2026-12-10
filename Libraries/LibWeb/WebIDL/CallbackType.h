@@ -29,7 +29,7 @@ public:
     // The realm that the callback's arguments are made in is the callback object's own.
     CallbackType(JS::Object& callback, HTML::EnvironmentSettingsObject& callback_context, OperationReturnsPromise = OperationReturnsPromise::No);
     CallbackType(JS::Object& callback, JS::Realm& callback_context, OperationReturnsPromise = OperationReturnsPromise::No);
-    // For a callback that script passes in: callback_realm is the current realm, the realm of the script that passed it.
+    // For a callback that script passes in, see create_callback_from_script().
     CallbackType(JS::Object& callback, HTML::EnvironmentSettingsObject& callback_context, JS::Realm& callback_realm, OperationReturnsPromise = OperationReturnsPromise::No);
 
     JS::Realm& associated_realm() const;
@@ -54,8 +54,9 @@ private:
     virtual void visit_edges(Cell::Visitor&) override;
 };
 
-// The callback that script passes in as callback: the incumbent settings object is its callback context, and the current
-// realm, the realm of the script that passed it, its callback realm.
+// The callback that script passes in as callback: the incumbent settings object is its callback context, and its callback
+// realm is the callback object's own realm, or the current realm, the realm of the script that passed it, if the two
+// are of different worlds.
 WEB_API GC::Ref<CallbackType> create_callback_from_script(JS::VM&, JS::Object& callback, OperationReturnsPromise = OperationReturnsPromise::No);
 
 // NB: A callback for the event listeners and the observers that LibWeb creates for itself, whose object is a built-in

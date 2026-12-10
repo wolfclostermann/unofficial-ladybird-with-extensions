@@ -8,6 +8,7 @@
 #include <LibJS/Runtime/Object.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
+#include <LibWeb/Bindings/CrossWorld.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 
@@ -59,8 +60,12 @@ JS::Realm& CallbackType::associated_realm() const
 
 GC::Ref<CallbackType> create_callback_from_script(JS::VM& vm, JS::Object& callback, OperationReturnsPromise operation_returns_promise)
 {
+    // NB: Within one world, the values are made in the callback object's own realm, as the specification has it, such
+    //     as that of a frame whose function a page passes. Only a callback of another world than the script that passes
+    //     it gets them made in the realm of that script.
     auto* current_realm = vm.current_realm();
-    auto& callback_realm = current_realm ? *current_realm : callback.shape().realm();
+    auto& object_realm = callback.shape().realm();
+    auto& callback_realm = current_realm && !Bindings::realms_share_values(object_realm, *current_realm) ? *current_realm : object_realm;
     return vm.heap().allocate<CallbackType>(callback, HTML::incumbent_settings_object(), callback_realm, operation_returns_promise);
 }
 
