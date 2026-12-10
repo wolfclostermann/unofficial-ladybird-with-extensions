@@ -38,7 +38,7 @@ ExtensionPopup::ExtensionPopup(QWidget* parent, String extension_id, WebContentV
         .is_private = WebView::IsPrivate::No,
         .maximum_frames_per_second = 60.0,
         .display_id = {},
-        .screen_shows_high_dynamic_range = false,
+        .high_dynamic_range_headroom = {},
         .owner_view_id = tab_view.view_id(),
         .is_tab = false,
     };
