@@ -141,7 +141,7 @@ ContentSecurityPolicy::Directives::Directive::Result require_trusted_types_for_p
 bool does_sink_require_trusted_types(HTML::EnvironmentSettingsObject& global_settings_object, Utf16View sink_group, IncludeReportOnlyPolicies include_report_only_policies)
 {
     // AD-HOC: An extension's content script is not bound by the page's policy, as in Chromium.
-    if (Extensions::is_running_in_an_isolated_world(global.vm()))
+    if (Extensions::is_running_in_an_isolated_world(global_settings_object.realm().vm()))
         return false;
 
     // 1. For each policy in global’s CSP list:
