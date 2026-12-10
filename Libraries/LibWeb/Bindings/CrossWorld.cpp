@@ -227,14 +227,19 @@ private:
         {
             HTML::TemporaryExecutionContext execution_context { source_realm };
             auto serialized = HTML::structured_serialize_with_transfer(source_realm, &object, {});
-            if (serialized.is_error())
+            if (serialized.is_error()) {
+                // NB: What the serialization threw stays pending until it is discarded.
+                WebIDL::discard_exception(serialized.exception());
                 return JS::js_null();
+            }
             record = serialized.release_value();
         }
         HTML::TemporaryExecutionContext execution_context { m_target_realm };
         auto deserialized = HTML::structured_deserialize_with_transfer(*record, m_target_realm);
-        if (deserialized.is_error())
+        if (deserialized.is_error()) {
+            WebIDL::discard_exception(deserialized.exception());
             return JS::js_null();
+        }
         return deserialized.value().deserialized;
     }
 
