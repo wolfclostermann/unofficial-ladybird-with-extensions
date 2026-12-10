@@ -12,7 +12,7 @@ use core::cell::Cell;
 use core::ffi::c_void;
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
+use libjs_rust::api::{Gc, GcRefCell, Realm, Trace, Value, Vm};
 
 use crate::bindings::conversions::UsvString;
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
@@ -21,7 +21,7 @@ use crate::bindings::global_object::CppWindow;
 use crate::bindings::interface::{
     InterfaceCell, Ref, Wrappable, allocate, cell_into_abi, with_temporary_execution_context,
 };
-use crate::bindings::world_value::value_for_world_of_call;
+use crate::bindings::world_safe_value::WorldSafeValue;
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::dom::document::CppDocument;
 use crate::html::navigate_event::dom_exception;
@@ -69,7 +69,9 @@ pub(crate) struct History {
     length: Cell<u64>,
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-history-state
-    state: Cell<Value>,
+    // NB: The page and its isolated worlds share the history object, and the state is handed to script of each of them.
+    //     It is kept as the script that set it stored it.
+    state: GcRefCell<WorldSafeValue>,
 }
 
 impl Wrappable for History {}
@@ -80,7 +82,7 @@ impl History {
             document,
             index: Cell::new(0),
             length: Cell::new(0),
-            state: Cell::new(Value::NULL),
+            state: GcRefCell::new(WorldSafeValue::new(vm, Value::NULL)),
         })
     }
 
@@ -114,8 +116,8 @@ impl History {
         }
 
         // 2. Return this's state.
-        // NB: Script of another world than the main one sees the state in its own realm.
-        Ok(value_for_world_of_call(cx, self.state.get()))
+        // NB: Script of each world sees the state as its own world may see it.
+        Ok(self.state.borrow().get(cx))
     }
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#delta-traverse
@@ -373,14 +375,15 @@ pub extern "C" fn web_rust_history_set_length(history: &InterfaceCell, length: u
 }
 
 /// The history object's state, https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-history-state
-pub(crate) fn history_state(history: &InterfaceCell) -> Value {
-    history.implementation::<History>().state.get()
+pub(crate) fn history_state(history: &InterfaceCell) -> WorldSafeValue {
+    history.implementation::<History>().state.borrow().clone()
 }
 
 /// Sets the history object's state to null.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_history_set_state_to_null(history: &InterfaceCell) {
-    history.implementation::<History>().state.set(Value::NULL);
+    let vm = Vm::of_this_thread();
+    *history.implementation::<History>().state.borrow_mut(vm) = WorldSafeValue::new(vm, Value::NULL);
 }
 
 /// Steps 2 and 3 of restore the history object state, given the bytes of entry's classic history API state and
@@ -403,5 +406,7 @@ pub extern "C" fn web_rust_history_restore_state(
     .unwrap_or(Value::NULL);
 
     // 3. Set document's history object's state to state.
-    history.implementation::<History>().state.set(state);
+    // NB: The state is kept as the script that runs these steps, if any, stored it: pushState() and replaceState() run
+    //     them for the script that called them.
+    *history.implementation::<History>().state.borrow_mut(vm) = WorldSafeValue::new(vm, state);
 }

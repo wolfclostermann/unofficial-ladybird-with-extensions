@@ -18,7 +18,7 @@ use crate::bindings::services::{web_bindings_world_safe_value_get, web_bindings_
 
 /// A JS value that an object shared between wrapper worlds keeps, such as the detail of an event. Script of the world
 /// that stored it reads the value itself, and script of any other world a copy of it.
-#[derive(Trace)]
+#[derive(Clone, Trace)]
 pub(crate) struct WorldSafeValue {
     value: Value,
     state: Option<CppCell>,

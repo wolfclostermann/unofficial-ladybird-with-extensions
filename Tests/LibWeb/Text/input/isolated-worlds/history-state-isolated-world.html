@@ -37,6 +37,16 @@
         const state = await popped;
         println(`the isolated world reads a copy of popstate's state: ${evaluate("__popstate")}`);
         println(`the page doesn't see what it wrote: ${!reachesIsolatedWorld(state.h)}`);
+
+        // The isolated world reads its own state as it stored it, whatever the page does to its copy first.
+        evaluate("history.replaceState({ n: 1, o: { n: 1 } }, '')");
+        history.state.n = 2;
+        history.state.o.n = 2;
+        history.state.f = () => "page";
+        println(`the isolated world reads its state as it stored it: ${evaluate("history.state.n === 1 && history.state.o.n === 1 && !('f' in history.state)")}`);
+        evaluate("history.pushState({ n: 3 }, '')");
+        history.state.n = 4;
+        println(`the same goes for pushState: ${evaluate("history.state.n")}`);
         done();
     });
 </script>

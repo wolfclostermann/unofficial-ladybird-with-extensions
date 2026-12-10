@@ -50,18 +50,37 @@ impl PopStateEvent {
         event_name: &Utf16String,
         event_init: PopStateEventInit,
     ) -> Ref<PopStateEvent> {
+        let state = WorldSafeValue::new(vm, event_init.state);
+        Self::create_with_state(
+            vm,
+            time_stamp,
+            event_name,
+            event_init.parent,
+            state,
+            event_init.has_ua_visual_transition,
+        )
+    }
+
+    /// A new PopStateEvent whose state is kept as the script that stored it handed it over.
+    fn create_with_state(
+        vm: &Vm,
+        time_stamp: f64,
+        event_name: &Utf16String,
+        event_init: EventInit,
+        state: WorldSafeValue,
+        has_ua_visual_transition: bool,
+    ) -> Ref<PopStateEvent> {
         let event = CppEvent::create_for_owner_at(
             time_stamp,
             event_name,
-            event_init.parent.bubbles,
-            event_init.parent.cancelable,
-            event_init.parent.composed,
+            event_init.bubbles,
+            event_init.cancelable,
+            event_init.composed,
         );
-        let state = WorldSafeValue::new(vm, event_init.state);
         let object = allocate(vm, |_| PopStateEvent {
             event,
             state,
-            has_ua_visual_transition: event_init.has_ua_visual_transition,
+            has_ua_visual_transition,
         });
         object.event.set_owner(object);
         object
@@ -103,18 +122,16 @@ pub extern "C" fn web_rust_pop_state_event_create(
     r#type: LentUtf16FlyString<'_>,
     history: &InterfaceCell,
 ) -> *mut c_void {
+    // NB: The event takes the history object's state over as it is kept, for script of each world to see as the history
+    //     object hands it over.
     let state = history_state(history);
     let vm = Vm::of_this_thread();
-    let event_init = PopStateEventInit {
-        parent: EventInit {
-            bubbles: false,
-            cancelable: false,
-            composed: false,
-        },
-        state,
-        has_ua_visual_transition: false,
+    let event_init = EventInit {
+        bubbles: false,
+        cancelable: false,
+        composed: false,
     };
     let r#type: Utf16String = r#type.to_utf16_fly_string().into();
-    let event = PopStateEvent::create(vm, time_stamp, &r#type, event_init);
+    let event = PopStateEvent::create_with_state(vm, time_stamp, &r#type, event_init, state, false);
     event.event().as_ptr()
 }

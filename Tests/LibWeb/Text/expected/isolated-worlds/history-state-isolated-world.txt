@@ -5,3 +5,5 @@ the page doesn't see the isolated world's expandos: true
 the isolated world's state is a copy for the page: true
 the isolated world reads a copy of popstate's state: true
 the page doesn't see what it wrote: true
+the isolated world reads its state as it stored it: true
+the same goes for pushState: 3
