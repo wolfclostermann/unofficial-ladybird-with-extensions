@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<iframe id="same-origin" srcdoc="<p>old document</p>"></iframe>
+<iframe id="cross-origin" srcdoc="<p>old document</p>"></iframe>
+<script src="../include.js"></script>
+<script>
+    // An isolated world belongs to one document. Script of it that still runs once the browsing context has its next
+    // document, as a promise reaction, must not reach that document through the world's WindowProxy, which is the
+    // global this value of the world's realm.
+    async function run(frame, nextURL) {
+        const results = [];
+        const childInternals = frame.contentWindow.internals;
+        childInternals.leakValueToIsolatedWorldForTesting(1, results, "results");
+        // NB: The page resolves the world's promise once the next document has loaded, as a reply to a message of the
+        //     content script could.
+        childInternals.leakValueFromIsolatedWorldForTesting(1, `
+            {
+                const documentGetter = Object.getOwnPropertyDescriptor(window, "document").get;
+                const locationGetter = Object.getOwnPropertyDescriptor(window, "location").get;
+                const read = (name, how) => {
+                    try {
+                        const value = how();
+                        results.push(name + ": " + (value?.body ? value.body.textContent : String(value)));
+                    } catch (e) {
+                        results.push(name + ": " + e.name);
+                    }
+                };
+                const readAll = when => {
+                    read(when + ", window.document", () => window.document);
+                    read(when + ", globalThis.document", () => globalThis.document);
+                    read(when + ", document", () => document);
+                    read(when + ", the document getter called on window", () => documentGetter.call(window));
+                    read(when + ", the location getter called on window", () => locationGetter.call(window).protocol);
+                };
+                const later = new Promise(resolve => globalThis.__resolveLater = resolve);
+                addEventListener("pagehide", () => {
+                    queueMicrotask(() => readAll("microtask in pagehide"));
+                    later.then(() => readAll("promise reaction after the next document loaded"));
+                    setTimeout(() => readAll("timer of the old document"), 0);
+                });
+                __resolveLater;
+            }`, "resolveLater");
+        const resolveLater = frame.contentWindow.resolveLater;
+
+        await new Promise(resolve => {
+            frame.addEventListener("load", resolve, { once: true });
+            // NB: A srcdoc attribute wins over src, and removing it navigates to src.
+            frame.src = nextURL;
+            frame.removeAttribute("srcdoc");
+        });
+        resolveLater();
+        await timeout(100);
+        for (const result of results)
+            println(result);
+    }
+
+    asyncTest(async done => {
+        if (document.readyState !== "complete")
+            await new Promise(resolve => addEventListener("load", resolve, { once: true }));
+
+        println("== Same origin ==");
+        await run(document.getElementById("same-origin"), URL.createObjectURL(new Blob(["<p>new document</p>"], { type: "text/html" })));
+
+        println("== Cross origin ==");
+        await run(document.getElementById("cross-origin"), "data:text/html,<p>new document</p>");
+        done();
+    });
+</script>

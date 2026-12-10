@@ -5,6 +5,8 @@
  */
 
 #include <LibGC/Heap.h>
+#include <LibJS/Runtime/GlobalEnvironment.h>
+#include <LibJS/Runtime/Realm.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/PrincipalHostDefined.h>
 #include <LibWeb/Bindings/Wrappable.h>
@@ -424,11 +426,23 @@ HTML::WindowProxy* BrowsingContext::window_proxy_for(Bindings::WrapperWorld& wra
     return proxy.ptr();
 }
 
+// Whether the WindowProxy of another world than the main one is the global this value of its realm: that of an isolated
+// world of one of this browsing context's documents, as an extension's content scripts run in.
+static bool is_global_this_value_of_its_isolated_world(WindowProxy const& proxy)
+{
+    return &proxy.realm().global_environment().global_this_value() == &proxy.object();
+}
+
 void BrowsingContext::set_active_window(GC::Ref<HTML::Window> window)
 {
     m_window_proxy->set_window(window);
     m_window_proxies.for_each([&](auto& cache) {
         cache.for_each([&](auto& proxy) {
+            // NB: An isolated world belongs to one document, and its realm to that document's Window. Script of it can
+            //     still run once the next document is active, such as a promise reaction, and must not reach that
+            //     document through its own global this value, which stays with the Window of the world's document.
+            if (proxy.window() && proxy.window().ptr() != window.ptr() && is_global_this_value_of_its_isolated_world(proxy))
+                return;
             proxy.set_window(window);
         });
     });
