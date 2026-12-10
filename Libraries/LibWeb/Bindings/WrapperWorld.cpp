@@ -15,7 +15,7 @@ namespace Web::Bindings {
 
 GC_DEFINE_ALLOCATOR(WrapperWorld);
 
-WrapperWorld::WrapperWorld(Type type, FlyString logical_id)
+WrapperWorld::WrapperWorld(Type type, String logical_id)
     : m_type(type)
     , m_logical_id(move(logical_id))
 {

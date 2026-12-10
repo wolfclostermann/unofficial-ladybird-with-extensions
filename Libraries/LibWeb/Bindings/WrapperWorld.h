@@ -6,8 +6,8 @@
 
 #pragma once
 
-#include <AK/FlyString.h>
 #include <AK/OwnPtr.h>
+#include <AK/String.h>
 #include <LibGC/Cell.h>
 #include <LibGC/CellAllocator.h>
 #include <LibGC/Ptr.h>
@@ -31,7 +31,7 @@ public:
     using Type = WrapperWorldType;
 
     // logical_id names the isolated world that this cell is a part of, such as an extension's ID. See logical_id().
-    explicit WrapperWorld(Type, FlyString logical_id = {});
+    explicit WrapperWorld(Type, String logical_id = {});
     virtual ~WrapperWorld() override;
 
     [[nodiscard]] Type type() const { return m_type; }
@@ -44,7 +44,7 @@ public:
     // the same process, has one cell per realm, and these cells share a logical ID. Chromium keys its worlds the same
     // way: the scripts of one extension see one world, whichever frame they run in. The ID is interned, so comparing
     // two is comparing their strings, never a hash of them. Main and internal worlds have none.
-    [[nodiscard]] FlyString const& logical_id() const { return m_logical_id; }
+    [[nodiscard]] String const& logical_id() const { return m_logical_id; }
 
     // Whether a JS value created by script in this world may be handed to script in other as it is. That is so for
     // the cells of one logical isolated world and for the main world cell, which its agent's realms share; never
@@ -71,7 +71,7 @@ private:
     //     any other world's in the data of its realm, as a world other than the main one has one realm.
     Type m_type { Type::Main };
     bool m_detached { false };
-    FlyString m_logical_id;
+    String m_logical_id;
     // NB: A pending promise keeps the promise that follows it alive through its reactions, so the derived promise
     //     only goes away once nothing can observe it.
     GC::WeakHashMap<JS::Object, JS::Object> m_derived_promises;

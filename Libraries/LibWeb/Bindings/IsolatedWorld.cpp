@@ -27,7 +27,7 @@ bool isolated_worlds_exist()
     return s_isolated_worlds_exist;
 }
 
-GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window& window, FlyString logical_id)
+GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window& window, String logical_id)
 {
     VERIFY(!logical_id.is_empty());
     auto& principal_realm = window.principal_realm();

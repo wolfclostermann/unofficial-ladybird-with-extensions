@@ -184,7 +184,7 @@ TEST_CASE(cells_of_one_logical_isolated_world_share_values)
 {
     auto& heap = Web::Bindings::main_thread_vm().heap();
     auto make_world = [&](Web::Bindings::WrapperWorld::Type type, StringView id = {}) {
-        return GC::make_root(heap.allocate<Web::Bindings::WrapperWorld>(type, FlyString::from_utf8_without_validation(id.bytes())));
+        return GC::make_root(heap.allocate<Web::Bindings::WrapperWorld>(type, String::from_utf8_without_validation(id.bytes())));
     };
     auto main = make_world(Web::Bindings::WrapperWorld::Type::Main);
     auto internal = make_world(Web::Bindings::WrapperWorld::Type::Internal);

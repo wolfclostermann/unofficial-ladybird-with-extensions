@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <AK/FlyString.h>
+#include <AK/String.h>
 #include <LibGC/Ptr.h>
 #include <LibJS/Forward.h>
 #include <LibWeb/Export.h>
@@ -21,7 +21,7 @@ namespace Web::Bindings {
 //
 // NB: This creates the realm for whoever asks. Whether an extension's code may enter the document at all is decided
 //     before this, in Extensions::realm_for_extension_code(), the one place extensions get their realms from.
-WEB_API GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window&, FlyString logical_id);
+WEB_API GC::Ref<JS::Realm> create_isolated_world_realm(HTML::Window&, String logical_id);
 
 // Whether this process has ever created an isolated world. Until it has, no JS value can be in a world other than the
 // main one, so the checks of values that cross worlds have nothing to do.
