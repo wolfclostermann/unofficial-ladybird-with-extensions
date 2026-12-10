@@ -13,6 +13,7 @@ use crate::bindings::callback::PromiseCallbackFunction;
 use crate::bindings::conversions::UsvString;
 use crate::bindings::environment_settings_object::relevant_settings_object;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::world_safe_value::WorldSafeValue;
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::html::navigate_event::{InterceptionState, NavigateEvent, dom_exception};
 use crate::html::navigation::{
@@ -119,7 +120,7 @@ impl NavigationPrecommitController {
 
         // 12. If options["info"] exists, then set this's event's info to options["info"].
         if let Some(info) = options.parent.info {
-            event.set_info(info);
+            event.set_info(cx.vm(), WorldSafeValue::new(cx.vm(), info));
         }
 
         Ok(())

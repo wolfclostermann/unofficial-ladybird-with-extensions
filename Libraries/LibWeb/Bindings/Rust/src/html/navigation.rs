@@ -36,6 +36,7 @@ use crate::bindings::promise::{
     TaskSource, WebIdlPromise, create_promise, create_rejected_promise, create_resolved_promise, exception_value,
     mark_promise_as_handled, queue_a_global_task, reject_promise, resolve_promise, wait_for_all,
 };
+use crate::bindings::world_safe_value::WorldSafeValue;
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 use crate::dom::abort_controller::AbortController;
 use crate::dom::document::CppDocument;
@@ -206,7 +207,9 @@ pub(crate) struct NavigationApiMethodTracker {
     navigation: Ref<Navigation>,
     #[gc(untraced = "a string holds no cells")]
     key: Option<Utf16String>,
-    info: Cell<Value>,
+    // NB: The page and its isolated worlds share the navigation API, and the info is handed to script of each of them.
+    //     It is kept as the script that navigated handed it over.
+    info: GcRefCell<WorldSafeValue>,
     #[gc(untraced = "serialized state holds no cells")]
     serialized_state: RefCell<Option<Vec<u8>>>,
     committed_to_entry: Cell<Option<Ref<NavigationHistoryEntry>>>,
@@ -991,7 +994,7 @@ impl Navigation {
         NAVIGATION_API_METHOD_TRACKER_CLASS.allocate(vm, |_| NavigationApiMethodTracker {
             navigation: self.this(vm),
             key: None,
-            info: Cell::new(info),
+            info: GcRefCell::new(WorldSafeValue::new(vm, info)),
             serialized_state: RefCell::new(serialized_state),
             committed_to_entry: Cell::new(None),
             committed_promise,
@@ -1030,7 +1033,7 @@ impl Navigation {
         let api_method_tracker = NAVIGATION_API_METHOD_TRACKER_CLASS.allocate(vm, |_| NavigationApiMethodTracker {
             navigation: self.this(vm),
             key: Some(destination_key.clone()),
-            info: Cell::new(info),
+            info: GcRefCell::new(WorldSafeValue::new(vm, info)),
             serialized_state: RefCell::new(None),
             committed_to_entry: Cell::new(None),
             committed_promise,
@@ -1537,8 +1540,11 @@ impl Navigation {
         // 14. If apiMethodTracker is not null, then initialize event's info to apiMethodTracker's info. Otherwise, initialize it to undefined.
         // NOTE: At this point apiMethodTracker's info is no longer needed and can be nulled out instead of keeping it alive for the lifetime of the navigation API method tracker.
         let info = match api_method_tracker {
-            Some(tracker) => tracker.info.replace(Value::UNDEFINED),
-            None => Value::UNDEFINED,
+            Some(tracker) => core::mem::replace(
+                &mut *tracker.info.borrow_mut(vm),
+                WorldSafeValue::new(vm, Value::UNDEFINED),
+            ),
+            None => WorldSafeValue::new(vm, Value::UNDEFINED),
         };
 
         // FIXME: 15. Initialize event's hasUAVisualTransition to true if a visual transition, to display a cached rendered state
