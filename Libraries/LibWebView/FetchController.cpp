@@ -310,7 +310,8 @@ void NetworkLoader::load_extension_file(Web::Fetch::Engine::NetworkLoadRequest& 
     Core::deferred_invoke([extension_file = move(extension_file), on_headers_received = move(on_headers_received), on_data_received = move(on_data_received), on_complete = move(on_complete)] mutable {
         // NB: A file the UI process cannot read creates an error document, as a network error does.
         if (extension_file.is_error()) {
-            on_complete(false, {}, ByteString::formatted("{}", extension_file.error()), {});
+            auto message = ByteString::formatted("{}", extension_file.error());
+            on_complete(false, {}, message.view(), {});
             return;
         }
         on_headers_received(nullptr, *extension_file.value().headers, {}, {}, Requests::CacheState::NotCached);

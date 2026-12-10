@@ -713,13 +713,11 @@ ErrorOr<IPC::File> file_with_contents(ReadonlyBytes contents)
     }
 
     // Otherwise a pipe holds the contents, so that nothing has to be written to disk.
-    auto fds = TRY(Core::System::pipe2(O_CLOEXEC));
-    auto write_end = TRY(Core::File::adopt_fd(fds[1], Core::File::OpenMode::Write));
-    if (auto result = write_end->write_until_depleted(contents); result.is_error()) {
-        (void)Core::System::close(fds[0]);
-        return result.release_error();
-    }
-    return IPC::File::adopt_fd(fds[0]);
+    // NB: The read end closes with its handle if the contents can't be written.
+    auto pipe = TRY(Core::System::pipe2(O_CLOEXEC));
+    auto write_end = TRY(Core::File::adopt_handle(move(pipe[1]), Core::File::OpenMode::Write));
+    TRY(write_end->write_until_depleted(contents));
+    return IPC::File::adopt_handle(move(pipe[0]));
 }
 
 bool manifest_keeps_out_of_private_browsing(LoadedExtension const& extension)
@@ -874,7 +872,8 @@ static bool is_shown_as_space(u32 code_point)
 
 static bool is_left_out_of_display_text(u32 code_point)
 {
-    if (Unicode::code_point_has_control_general_category(code_point))
+    // The control characters (general category Cc), which Unicode's stability policy fixes as these two ranges.
+    if (code_point <= 0x1F || (code_point >= 0x7F && code_point <= 0x9F))
         return true;
 
     // The embeddings, overrides and isolates of the bidirectional algorithm, which would turn the text around them.
