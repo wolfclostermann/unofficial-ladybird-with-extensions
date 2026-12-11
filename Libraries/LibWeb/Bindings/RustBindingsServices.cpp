@@ -596,6 +596,11 @@ HTML::WindowProxy* web_bindings_window_proxy_in_realm(HTML::WindowProxy* window_
     if (!window_proxy)
         return nullptr;
     auto& js_realm = *static_cast<JS::Realm*>(realm);
+    // NB: A remote WindowProxy, which is of the main world, lives in the VM's empty realm. That realm has no wrapper
+    //     world and shares values with every realm (see realms_share_values()), so the active WindowProxy of a child
+    //     navigable that it gives is the one of the main world.
+    if (!js_realm.host_defined())
+        return window_proxy;
     if (auto browsing_context = window_proxy->associated_browsing_context())
         return browsing_context->window_proxy_for(host_defined_wrapper_world(js_realm), js_realm);
     // NB: A discarded browsing context has no WindowProxy of the realm's world to give, and the one of another world
