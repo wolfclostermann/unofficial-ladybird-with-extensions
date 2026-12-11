@@ -1,9 +1,11 @@
 // https://html.spec.whatwg.org/multipage/webappapis.html#promiserejectionevent
-[Exposed=*]
+[Exposed=*, ImplementedIn=Rust]
 interface PromiseRejectionEvent : Event {
     constructor(DOMString type, PromiseRejectionEventInit eventInitDict);
 
-    readonly attribute object promise;
+    // AD-HOC: Script of another wrapper world than the one that stored the promise gets a copy of it (see
+    //         Bindings::WorldSafeValue), which is null for an object that can't be copied, such as a function.
+    [ReturnsJSValue] readonly attribute object promise;
     readonly attribute any reason;
 };
 

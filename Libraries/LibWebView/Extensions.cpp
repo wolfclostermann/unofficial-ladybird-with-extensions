@@ -22,8 +22,12 @@
 #include <LibWebCommon/Extensions/WebAccessibleResources.h>
 #include <LibWebView/ExtensionPackage.h>
 #include <LibWebView/Extensions.h>
-#include <LibWebView/LocalFileRoot.h>
 #include <LibWebView/Utilities.h>
+
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Utf16View.h>
+#    include <AK/Windows.h>
+#endif
 
 namespace WebView {
 
@@ -99,35 +103,80 @@ static ErrorOr<String> extension_id_for(JsonObject const& manifest, StringView d
     return extension_id_for_public_key(directory.bytes());
 }
 
+#if defined(AK_OS_WINDOWS)
+// The path of an open file or directory with its symbolic links and junctions resolved, as the file system spells it.
+static ErrorOr<ByteString> final_path_of(HANDLE handle)
+{
+    Vector<wchar_t> buffer;
+    TRY(buffer.try_resize(MAX_PATH));
+    for (;;) {
+        auto length = GetFinalPathNameByHandleW(handle, buffer.data(), static_cast<DWORD>(buffer.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (length == 0)
+            return Error::from_windows_error();
+        if (length < buffer.size())
+            return Utf16View { reinterpret_cast<char16_t const*>(buffer.data()), length }.to_byte_string();
+        TRY(buffer.try_resize(length));
+    }
+}
+#endif
+
 // Opens the file at a path in an extension's directory, if it is still inside it once the path's symbolic links are
 // resolved. Whatever decides that the file may be opened is asked again of the file's own name, as it is spelled on
 // disk, relative to the directory.
 static ErrorOr<IPC::File> open_resource_in(LoadedExtension const& extension, Web::Extensions::ResourcePath const& path, Function<bool(Web::Extensions::ResourcePath const&)> const& may_open)
 {
-    // The root keeps the path, once its symbolic links are resolved, in the extension's directory, and the file is
-    // opened without following any.
-    LocalFileRoot root { .path = extension.directory, .scope = LocalFileRoot::Scope::Directory };
-    auto opened = TRY(open_local_file_for_renderer(LexicalPath::join(extension.directory, path.string()).string(), { &root, 1 }));
+    // A path in the directory, relative to it, if whatever decides may open the file of that name.
+    auto may_open_path = [&](StringView full_path) {
+        if (!full_path.starts_with(extension.directory) || full_path.length() <= extension.directory.length() + 1 || full_path[extension.directory.length()] != '/')
+            return false;
+        auto relative_path = Web::Extensions::ResourcePath::from_manifest_string(full_path.substring_view(extension.directory.length() + 1));
+        return relative_path.has_value() && may_open(*relative_path);
+    };
 
+    // The path must stay in the extension's directory once its symbolic links are resolved.
     // NB: On a file system that ignores case, the path may spell the file's name otherwise than the disk does. The
     //     canonical path has the names as the disk spells them on macOS, whose realpath() asks the file system for them.
-    //     A descriptor's own path, from F_GETPATH, would do too, but for a file with several names it is any of them.
     // FIXME: Ask for the names the disk keeps on Linux and Windows too, where a file system may ignore case as well.
-    auto const& on_disk = opened.canonical_path;
-    if (!on_disk.starts_with(extension.directory) || on_disk.length() <= extension.directory.length() + 1 || on_disk[extension.directory.length()] != '/')
+    auto on_disk = TRY(FileSystem::real_path(LexicalPath::join(extension.directory, path.string()).string()));
+    if (!may_open_path(on_disk))
         return Error::from_errno(EACCES);
-    auto path_on_disk = Web::Extensions::ResourcePath::from_manifest_string(on_disk.substring_view(extension.directory.length() + 1));
-    if (!path_on_disk.has_value() || !may_open(*path_on_disk))
+
+#if defined(AK_OS_WINDOWS)
+    // real_path() resolves no symbolic links or junctions on Windows, and the open follows them, so the check above
+    // saw the path as it was spelled. The file that was opened must pass it by its own final path, relative to the
+    // final path of the directory.
+    auto file = TRY(open_local_file_for_renderer(on_disk));
+    auto directory = TRY(Core::File::open(extension.directory, Core::File::OpenMode::Read));
+    auto directory_path = TRY(final_path_of(to_handle(directory->fd())));
+    auto opened_path = TRY(final_path_of(to_handle(file.fd())));
+    if (!opened_path.starts_with(directory_path) || opened_path.length() <= directory_path.length() + 1 || opened_path[directory_path.length()] != '\\')
+        return Error::from_errno(EACCES);
+    auto relative_path = Web::Extensions::ResourcePath::from_manifest_string(opened_path.substring_view(directory_path.length() + 1).replace("\\"sv, "/"sv, ReplaceMode::All));
+    if (!relative_path.has_value() || !may_open(*relative_path))
+        return Error::from_errno(EACCES);
+    auto opened = TRY(Core::File::fstat(file.fd()));
+#else
+    // The canonical path has no symbolic links, and it is opened as it is, one name at a time, without following any
+    // (O_NOFOLLOW), so a link that took the place of one of its names since the check above is refused rather than
+    // followed out of the directory. What that can't tell is a regular file that took the checked file's place in the
+    // meantime, by a rename or as a hard link: the file that was opened must be the very file that was there.
+    auto checked = TRY(Core::System::lstat(on_disk));
+    auto file = TRY(open_canonical_local_file_for_renderer(on_disk));
+    auto opened = TRY(Core::File::fstat(file.fd()));
+    if (opened.st_dev != checked.st_dev || opened.st_ino != checked.st_ino)
+        return Error::from_errno(EACCES);
+#endif
+
+    // Only a regular file is a resource. A renderer that got a directory's descriptor could read its entries, which a
+    // pattern such as "*" would let a web page do for any folder of the extension.
+    if (!S_ISREG(opened.st_mode))
         return Error::from_errno(EACCES);
 
     // A file the browser unpacked has only the one name. Another name would be a hard link from somewhere else, which
     // the directory's own rules would then expose.
-    if (is_package_location(extension.location)) {
-        auto stat = TRY(Core::System::fstat(opened.file.fd()));
-        if (S_ISREG(stat.st_mode) && stat.st_nlink > 1)
-            return Error::from_errno(EACCES);
-    }
-    return move(opened.file);
+    if (is_package_location(extension.location) && opened.st_nlink > 1)
+        return Error::from_errno(EACCES);
+    return file;
 }
 
 ErrorOr<ByteBuffer> read_extension_resource(LoadedExtension const& extension, Web::Extensions::ResourcePath const& path)
@@ -664,13 +713,11 @@ ErrorOr<IPC::File> file_with_contents(ReadonlyBytes contents)
     }
 
     // Otherwise a pipe holds the contents, so that nothing has to be written to disk.
-    auto fds = TRY(Core::System::pipe2(O_CLOEXEC));
-    auto write_end = TRY(Core::File::adopt_fd(fds[1], Core::File::OpenMode::Write));
-    if (auto result = write_end->write_until_depleted(contents); result.is_error()) {
-        (void)Core::System::close(fds[0]);
-        return result.release_error();
-    }
-    return IPC::File::adopt_fd(fds[0]);
+    // NB: The read end closes with its handle if the contents can't be written.
+    auto pipe = TRY(Core::System::pipe2(O_CLOEXEC));
+    auto write_end = TRY(Core::File::adopt_handle(move(pipe[1]), Core::File::OpenMode::Write));
+    TRY(write_end->write_until_depleted(contents));
+    return IPC::File::adopt_handle(move(pipe[0]));
 }
 
 bool manifest_keeps_out_of_private_browsing(LoadedExtension const& extension)
@@ -825,7 +872,8 @@ static bool is_shown_as_space(u32 code_point)
 
 static bool is_left_out_of_display_text(u32 code_point)
 {
-    if (Unicode::code_point_has_control_general_category(code_point))
+    // The control characters (general category Cc), which Unicode's stability policy fixes as these two ranges.
+    if (code_point <= 0x1F || (code_point >= 0x7F && code_point <= 0x9F))
         return true;
 
     // The embeddings, overrides and isolates of the bidirectional algorithm, which would turn the text around them.

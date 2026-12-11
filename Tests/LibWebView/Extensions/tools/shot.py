@@ -29,7 +29,7 @@ open(os.path.join(S, "nothing-ext", "manifest.json"), "w").write(
 )
 open(os.path.join(S, "broken-ext", "manifest.json"), "w").write("{ broken")
 log = open(os.path.join(S, "webdriver-shot.log"), "w")
-args = [os.path.join(BIN, "WebDriver"), "--headless", f"--port={PORT}", f"--profile-path={os.path.join(S, 'profile')}"]
+args = [os.path.join(BIN, "ladybird-driver"), "--headless", f"--port={PORT}", f"--profile-path={os.path.join(S, 'profile')}"]
 for e in ["mark-ext", "nothing-ext", "broken-ext"]:
     args.append(f"--load-extension={os.path.join(S, e)}")
 wd = subprocess.Popen(args, stdout=log, stderr=log)

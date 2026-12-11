@@ -1,0 +1,6 @@
+page's own next() on an isolated URLSearchParams iterator: TypeError
+page's own next() on an isolated Headers iterator: TypeError
+page's own next() on an isolated ReadableStream iterator: rejected TypeError
+page's own iterator: returned ["a","1"]
+page's own Headers iterator: returned ["a","1"]
+isolated world's own iterator: ["a","1"]

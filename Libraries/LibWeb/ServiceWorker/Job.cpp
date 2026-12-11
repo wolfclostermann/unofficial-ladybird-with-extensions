@@ -8,6 +8,7 @@
 #include <AK/NeverDestroyed.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/RefCounted.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibGC/Heap.h>
 #include <LibJS/Runtime/VM.h>
 #include <LibTextCodec/Decoder.h>
@@ -15,7 +16,6 @@
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWeb/Fetch/Response.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
@@ -31,14 +31,14 @@
 
 namespace Web::ServiceWorker {
 
-static void run_job(JS::VM&, JobQueue&);
-static void finish_job(JS::VM&, GC::Ref<Job>);
-static void resolve_job_promise(GC::Ref<Job>, Optional<Registration const&>, JS::Value = JS::js_null());
+static void run_job(JobQueue&);
+static void finish_job(GC::Ref<Job>);
+static void resolve_job_promise(GC::Ref<Job>, Optional<Registration const&>);
 template<typename Error>
 static void reject_job_promise(GC::Ref<Job>, Utf16String message);
-static void register_(JS::VM&, GC::Ref<Job>);
-static void update(JS::VM&, GC::Ref<Job>);
-static void unregister(JS::VM&, GC::Ref<Job>);
+static void register_(GC::Ref<Job>);
+static void update(GC::Ref<Job>);
+static void unregister(GC::Ref<Job>);
 
 GC_DEFINE_ALLOCATOR(Job);
 
@@ -63,7 +63,7 @@ Job::Job(Job::Type type, StorageAPI::StorageKey storage_key, URL::URL scope_url,
 
 Job::~Job() = default;
 
-void Job::visit_edges(JS::Cell::Visitor& visitor)
+void Job::visit_edges(GC::Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
 
@@ -88,7 +88,7 @@ void forget_job_queues_of_this_agent()
 }
 
 // https://w3c.github.io/ServiceWorker/#register-algorithm
-static void register_(JS::VM& vm, GC::Ref<Job> job)
+static void register_(GC::Ref<Job> job)
 {
     auto script_origin = job->script_url.origin();
     auto scope_origin = job->scope_url.origin();
@@ -100,7 +100,7 @@ static void register_(JS::VM& vm, GC::Ref<Job> job)
         reject_job_promise<WebIDL::SecurityError>(job, "Service Worker registration has untrustworthy script origin"_utf16);
 
         // 2. Invoke Finish Job with job and abort these steps.
-        finish_job(vm, job);
+        finish_job(job);
         return;
     }
 
@@ -110,7 +110,7 @@ static void register_(JS::VM& vm, GC::Ref<Job> job)
         reject_job_promise<WebIDL::SecurityError>(job, "Service Worker registration has incompatible script and referrer origins"_utf16);
 
         // 2. Invoke Finish Job with job and abort these steps.
-        finish_job(vm, job);
+        finish_job(job);
         return;
     }
 
@@ -120,7 +120,7 @@ static void register_(JS::VM& vm, GC::Ref<Job> job)
         reject_job_promise<WebIDL::SecurityError>(job, "Service Worker registration has incompatible scope and referrer origins"_utf16);
 
         // 2. Invoke Finish Job with job and abort these steps.
-        finish_job(vm, job);
+        finish_job(job);
         return;
     }
 
@@ -142,7 +142,7 @@ static void register_(JS::VM& vm, GC::Ref<Job> job)
             resolve_job_promise(job, registration.value());
 
             // 2. Invoke Finish Job with job and abort these steps.
-            finish_job(vm, job);
+            finish_job(job);
             return;
         }
     }
@@ -153,12 +153,12 @@ static void register_(JS::VM& vm, GC::Ref<Job> job)
     }
 
     // Invoke Update algorithm passing job as the argument.
-    update(vm, job);
+    update(job);
 }
 
 // Used to share internal Update algorithm state b/w fetch callbacks
-class UpdateAlgorithmState : public JS::Cell {
-    GC_CELL(UpdateAlgorithmState, JS::Cell);
+class UpdateAlgorithmState : public GC::Cell {
+    GC_CELL(UpdateAlgorithmState, GC::Cell);
     GC_DECLARE_ALLOCATOR(UpdateAlgorithmState);
 
 public:
@@ -181,7 +181,7 @@ private:
     {
     }
 
-    virtual void visit_edges(JS::Cell::Visitor& visitor) override
+    virtual void visit_edges(GC::Cell::Visitor& visitor) override
     {
         Base::visit_edges(visitor);
         visitor.visit(m_map);
@@ -211,8 +211,8 @@ struct ProcessResponseCompletionResult : RefCounted<ProcessResponseCompletionRes
 
 // The consume-body steps of one of a job's script fetches. They run once: when the fetch consumes its body, or when it
 // is stopped.
-class ScriptFetchConsumeBody : public JS::Cell {
-    GC_CELL(ScriptFetchConsumeBody, JS::Cell);
+class ScriptFetchConsumeBody : public GC::Cell {
+    GC_CELL(ScriptFetchConsumeBody, GC::Cell);
     GC_DECLARE_ALLOCATOR(ScriptFetchConsumeBody);
 
 public:
@@ -235,7 +235,7 @@ private:
     {
     }
 
-    virtual void visit_edges(JS::Cell::Visitor& visitor) override
+    virtual void visit_edges(GC::Cell::Visitor& visitor) override
     {
         Base::visit_edges(visitor);
         visitor.visit(m_steps);
@@ -253,19 +253,18 @@ static GC::Ref<Fetch::Infrastructure::FetchController> fetch_job_script(Job cons
     });
 
     // FIXME: Soft-Update has no client
-    auto& realm = job.client->realm();
-    auto fetch_controller = Fetch::Fetching::fetch(realm, request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
+    auto fetch_controller = Fetch::Fetching::fetch(*job.client, request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
 
     // AD-HOC: Stopping a fetch does not guarantee that its consume-body steps run, so the stop completes the script
     //         fetch as with a network error.
-    fetch_controller->set_stop_steps(GC::create_function(realm.heap(), GC::captures(consume_body), [](auto& consume_body) {
+    fetch_controller->set_stop_steps(GC::create_function(GC::Heap::the(), GC::captures(consume_body), [](auto& consume_body) {
         consume_body->run(Fetch::Infrastructure::ResponseView::network_error("Service Worker script fetch was stopped"_string), Empty {});
     }));
     return fetch_controller;
 }
 
 // https://w3c.github.io/ServiceWorker/#update-algorithm
-static void update(JS::VM& vm, GC::Ref<Job> job)
+static void update(GC::Ref<Job> job)
 {
     // 1. Let registration be the result of running Get Registration given job’s storage key and job’s scope url.
     auto registration = Registration::get(job->storage_key, job->scope_url);
@@ -273,10 +272,10 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
     // 2. If registration is null, then:
     if (!registration.has_value()) {
         // 1. Invoke Reject Job Promise with job and TypeError.
-        reject_job_promise<JS::TypeError>(job, "Service Worker registration not found on update"_utf16);
+        reject_job_promise<WebIDL::SimpleException>(job, "Service Worker registration not found on update"_utf16);
 
         // 2. Invoke Finish Job with job and abort these steps.
-        finish_job(vm, job);
+        finish_job(job);
         return;
     }
 
@@ -286,10 +285,10 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
     // 4. If job’s job type is update, and newestWorker is not null and its script url does not equal job’s script url, then:
     if (job->job_type == Job::Type::Update && newest_worker != nullptr && newest_worker->script_url != job->script_url) {
         // 1. Invoke Reject Job Promise with job and TypeError.
-        reject_job_promise<JS::TypeError>(job, "Service Worker script URL mismatch on update"_utf16);
+        reject_job_promise<WebIDL::SimpleException>(job, "Service Worker script URL mismatch on update"_utf16);
 
         // 2. Invoke Finish Job with job and abort these steps.
-        finish_job(vm, job);
+        finish_job(job);
         return;
     }
 
@@ -484,12 +483,12 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
         event_loop.spin_until(GC::create_function(GC::Heap::the(), GC::captures(fetch_controller, process_response_completion_result), [](auto& fetch_controller, auto& process_response_completion_result) -> bool {
             if (process_response_completion_result->value.has_value())
                 return true;
-            if (fetch_controller->state() == Fetch::Infrastructure::FetchController::State::Terminated || fetch_controller->state() == Fetch::Infrastructure::FetchController::State::Aborted) {
+            if (fetch_controller->control_block().is_canceled()) {
                 process_response_completion_result->value = WebIDL::AbortError::create("Service Worker fetch was terminated or aborted"_utf16);
                 return true;
             }
             // NB: A stopped fetch's stop steps have completed the script fetch.
-            if (fetch_controller->state() == Fetch::Infrastructure::FetchController::State::Stopped) {
+            if (fetch_controller->control_block().is_stopped()) {
                 process_response_completion_result->value = WebIDL::ExceptionOr<void> {};
                 return true;
             }
@@ -504,7 +503,6 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
 
     // When the algorithm asynchronously completes, continue the rest of these steps, with script being the asynchronous completion value.
     HTML::OnFetchScriptComplete on_fetch_complete = GC::create_function(GC::Heap::the(), GC::captures(job, state), [](auto& job, auto& state, GC::Ptr<HTML::Script> script) -> void {
-        auto& vm = JS::VM::the();
         auto& registration = state->registration();
         auto* newest_worker = state->newest_worker();
 
@@ -512,14 +510,14 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
         // FIXME: Reject async modules
         if (!script) {
             // 1. Invoke Reject Job Promise with job and TypeError.
-            reject_job_promise<JS::TypeError>(job, "Service Worker script is not a valid module"_utf16);
+            reject_job_promise<WebIDL::SimpleException>(job, "Service Worker script is not a valid module"_utf16);
 
             // 2. If newestWorker is null, then remove registration map[(registration’s storage key, serialized scopeURL)].
             if (newest_worker == nullptr)
                 Registration::remove(registration.storage_key(), registration.scope_url());
 
             // 3. Invoke Finish Job with job and abort these steps.
-            finish_job(vm, job);
+            finish_job(job);
             return;
         }
 
@@ -532,7 +530,7 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
             resolve_job_promise(job, registration);
 
             // 3. Invoke Finish Job with job and abort these steps.
-            finish_job(vm, job);
+            finish_job(job);
             return;
         }
 
@@ -549,8 +547,8 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
         if (job->client) {
             auto& realm = job->client->realm();
             auto context = HTML::TemporaryExecutionContext(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-            WebIDL::reject_promise(*job->job_promise, vm.throw_completion<JS::InternalError>(JS::ErrorType::NotImplemented, "Run Service Worker"_utf16).value());
-            finish_job(vm, job);
+            WebIDL::reject_promise_with_not_implemented_error(*job->job_promise, "Run Service Worker"_utf16);
+            finish_job(job);
         }
     });
 
@@ -571,19 +569,19 @@ static void update(JS::VM& vm, GC::Ref<Job> job)
     }
 }
 
-static void unregister(JS::VM& vm, GC::Ref<Job> job)
+static void unregister(GC::Ref<Job> job)
 {
     // If there's no client, there won't be any promises to resolve
     if (job->client) {
         auto& realm = job->client->realm();
         auto context = HTML::TemporaryExecutionContext(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-        WebIDL::reject_promise(*job->job_promise, vm.throw_completion<JS::InternalError>(JS::ErrorType::NotImplemented, "Service Worker unregistration"_utf16).value());
-        finish_job(vm, job);
+        WebIDL::reject_promise_with_not_implemented_error(*job->job_promise, "Service Worker unregistration"_utf16);
+        finish_job(job);
     }
 }
 
 // https://w3c.github.io/ServiceWorker/#run-job-algorithm
-static void run_job(JS::VM&, JobQueue& job_queue)
+static void run_job(JobQueue& job_queue)
 {
     // 1. Assert: jobQueue is not empty.
     VERIFY(!job_queue.is_empty());
@@ -592,7 +590,6 @@ static void run_job(JS::VM&, JobQueue& job_queue)
     // NB: The job queue is not GC-allocated, so the task reaches it through the job at its front, which is not dequeued
     //     before the task runs.
     auto job_run_steps = GC::create_function(GC::Heap::the(), GC::captures(job_queue.first()), [](auto& first_job) {
-        auto& vm = JS::VM::the();
         auto& job_queue = *first_job->containing_job_queue;
 
         // 1. Let job be the first item in jobQueue.
@@ -602,15 +599,15 @@ static void run_job(JS::VM&, JobQueue& job_queue)
         switch (job->job_type) {
         case Job::Type::Register:
             // 2. If job’s job type is register, run Register with job in parallel.
-            register_(vm, job);
+            register_(job);
             break;
         case Job::Type::Update:
             // 3. If job’s job type is update, run Update with job in parallel.
-            update(vm, job);
+            update(job);
             break;
         case Job::Type::Unregister:
             // 4. If job’s job type is unregister, run Unregister with job in parallel.
-            unregister(vm, job);
+            unregister(job);
             break;
         }
     });
@@ -625,7 +622,7 @@ static void run_job(JS::VM&, JobQueue& job_queue)
 }
 
 // https://w3c.github.io/ServiceWorker/#finish-job-algorithm
-static void finish_job(JS::VM& vm, GC::Ref<Job> job)
+static void finish_job(GC::Ref<Job> job)
 {
     // 1. Let jobQueue be job’s containing job queue.
     auto& job_queue = *job->containing_job_queue;
@@ -638,16 +635,16 @@ static void finish_job(JS::VM& vm, GC::Ref<Job> job)
 
     // 4. If jobQueue is not empty, invoke Run Job with jobQueue.
     if (!job_queue.is_empty())
-        run_job(vm, job_queue);
+        run_job(job_queue);
 }
 
 // https://w3c.github.io/ServiceWorker/#resolve-job-promise-algorithm
-static void resolve_job_promise(GC::Ref<Job> job, Optional<Registration const&>, JS::Value value)
+static void resolve_job_promise(GC::Ref<Job> job, Optional<Registration const&>)
 {
     // 1. If job’s client is not null, queue a task, on job’s client's responsible event loop using the DOM manipulation task source, to run the following substeps:
     if (job->client) {
         auto& realm = job->client->realm();
-        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, job, value), [](auto& realm, auto& job, auto& value) {
+        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, job), [](auto& realm, auto& job) {
             HTML::TemporaryExecutionContext const context(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
             // FIXME: Resolve to a ServiceWorkerRegistration platform object
             // 1. Let convertedValue be null.
@@ -655,7 +652,7 @@ static void resolve_job_promise(GC::Ref<Job> job, Optional<Registration const&>,
             //    getting the service worker registration object that represents value in job’s client.
             // 3. Else, set convertedValue to value, in job’s client's Realm.
             // 4. Resolve job’s job promise with convertedValue.
-            WebIDL::resolve_promise(*job->job_promise, value);
+            WebIDL::resolve_promise_with_null(*job->job_promise);
         }));
     }
 
@@ -668,7 +665,7 @@ static void resolve_job_promise(GC::Ref<Job> job, Optional<Registration const&>,
         // 2. Queue a task, on equivalentJob’s client's responsible event loop using the DOM manipulation task source,
         //    to run the following substeps:
         auto& realm = equivalent_job->client->realm();
-        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, equivalent_job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, equivalent_job, value), [](auto& realm, auto& equivalent_job, auto& value) {
+        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, equivalent_job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, equivalent_job), [](auto& realm, auto& equivalent_job) {
             HTML::TemporaryExecutionContext const context(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
             // FIXME: Resolve to a ServiceWorkerRegistration platform object
             // 1. Let convertedValue be null.
@@ -676,22 +673,26 @@ static void resolve_job_promise(GC::Ref<Job> job, Optional<Registration const&>,
             //    getting the service worker registration object that represents value in equivalentJob’s client.
             // 3. Else, set convertedValue to value, in equivalentJob’s client's Realm.
             // 4. Resolve equivalentJob’s job promise with convertedValue.
-            WebIDL::resolve_promise(*equivalent_job->job_promise, value);
+            WebIDL::resolve_promise_with_null(*equivalent_job->job_promise);
         }));
     }
 }
 
 // https://w3c.github.io/ServiceWorker/#reject-job-promise-algorithm
+// NB: Error is the DOMException type to reject the job promise with, or SimpleException for a TypeError.
 template<typename Error>
 static void reject_job_promise(GC::Ref<Job> job, Utf16String message)
 {
     // 1. If job’s client is not null, queue a task, on job’s client's responsible event loop using the DOM manipulation task source,
     //    to reject job’s job promise with a new exception with errorData and a user agent-defined message, in job’s client's Realm.
     if (job->client) {
-        auto& realm = job->client->realm();
-        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, job, message), [](auto& realm, auto& job, auto& message) {
-            HTML::TemporaryExecutionContext const context(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-            WebIDL::reject_promise(*job->job_promise, Error::create(realm, message));
+        auto& client = *job->client;
+        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, client.responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(client, job, message), [](auto& client, auto& job, auto& message) {
+            HTML::TemporaryExecutionContext const context(client, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+            if constexpr (IsSame<Error, WebIDL::SimpleException>)
+                WebIDL::reject_promise(*job->job_promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, message });
+            else
+                WebIDL::reject_promise(*job->job_promise, Error::create(message));
         }));
     }
 
@@ -704,16 +705,19 @@ static void reject_job_promise(GC::Ref<Job> job, Utf16String message)
         // 2. Queue a task, on equivalentJob’s client's responsible event loop using the DOM manipulation task source,
         //    to reject equivalentJob’s job promise with a new exception with errorData and a user agent-defined message,
         //    in equivalentJob’s client's Realm.
-        auto& realm = equivalent_job->client->realm();
-        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, equivalent_job->client->responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(realm, equivalent_job, message), [](auto& realm, auto& equivalent_job, auto& message) {
-            HTML::TemporaryExecutionContext const context(realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-            WebIDL::reject_promise(*equivalent_job->job_promise, Error::create(realm, message));
+        auto& client = *equivalent_job->client;
+        HTML::queue_a_task(HTML::Task::Source::DOMManipulation, client.responsible_event_loop(), nullptr, GC::create_function(GC::Heap::the(), GC::captures(client, equivalent_job, message), [](auto& client, auto& equivalent_job, auto& message) {
+            HTML::TemporaryExecutionContext const context(client, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+            if constexpr (IsSame<Error, WebIDL::SimpleException>)
+                WebIDL::reject_promise(*equivalent_job->job_promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, message });
+            else
+                WebIDL::reject_promise(*equivalent_job->job_promise, Error::create(message));
         }));
     }
 }
 
 // https://w3c.github.io/ServiceWorker/#schedule-job-algorithm
-void schedule_job(JS::VM& vm, GC::Ref<Job> job)
+void schedule_job(GC::Ref<Job> job)
 {
     // 1. Let jobQueue be null.
     // Note: See below for how we ensure job queue
@@ -733,7 +737,7 @@ void schedule_job(JS::VM& vm, GC::Ref<Job> job)
         // 2. Set job’s containing job queue to jobQueue, and enqueue job to jobQueue.
         job->containing_job_queue = &job_queue;
         job_queue.append(job);
-        run_job(vm, job_queue);
+        run_job(job_queue);
     }
     // 6. Else:
     else {

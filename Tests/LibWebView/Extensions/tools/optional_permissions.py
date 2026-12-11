@@ -46,7 +46,7 @@ class Session:
         log = open(os.path.join(S, "webdriver-optional.log"), "a")
         self.wd = subprocess.Popen(
             [
-                os.path.join(extension_fixtures.BIN, "WebDriver"),
+                os.path.join(extension_fixtures.BIN, "ladybird-driver"),
                 "--headless",
                 f"--port={PORT}",
                 f"--profile-path={PROFILE}",

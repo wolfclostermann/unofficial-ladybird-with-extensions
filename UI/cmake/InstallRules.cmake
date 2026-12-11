@@ -7,6 +7,9 @@ set(package Ladybird)
 if (APPLE)
     set(ladybird_executable_install_dir "bundle/${LADYBIRD_EXECUTABLE_NAME}.app/Contents/MacOS")
     set(ladybird_helper_install_dir "${ladybird_executable_install_dir}")
+elseif (WIN32)
+    set(ladybird_executable_install_dir ${CMAKE_INSTALL_BINDIR})
+    set(ladybird_helper_install_dir ${ladybird_executable_install_dir})
 else()
     set(ladybird_executable_install_dir ${CMAKE_INSTALL_BINDIR})
     set(ladybird_helper_install_dir ${CMAKE_INSTALL_LIBEXECDIR})
@@ -39,9 +42,6 @@ install(TARGETS ladybird WebDriver
   RUNTIME
     COMPONENT ladybird_Runtime
     DESTINATION "${ladybird_executable_install_dir}"
-  BUNDLE
-    COMPONENT ladybird_Runtime
-    DESTINATION bundle
   LIBRARY
     COMPONENT ladybird_Runtime
     NAMELINK_COMPONENT ladybird_Development
@@ -71,18 +71,26 @@ list(REMOVE_DUPLICATES all_required_lagom_libraries)
 list(REMOVE_ITEM all_required_lagom_libraries ladybird)
 
 if (APPLE)
-    # CMake strips every executable it installs except the one inside an application bundle, so strip that one here.
-    # Remove the symlink we created at build time for the lib directory first
-    install(CODE "
-    set(contents_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bundle/${LADYBIRD_EXECUTABLE_NAME}.app/Contents\")
-    file(REMOVE \"\${contents_dir}/lib\")
-
-    if (CMAKE_INSTALL_DO_STRIP)
-      execute_process(COMMAND \"${CMAKE_STRIP}\" -u -r \"\${contents_dir}/MacOS/$<TARGET_FILE_NAME:ladybird>\"
-        COMMAND_ERROR_IS_FATAL ANY)
-    endif()
-  "
+    # The build puts the application bundle together around the executables, and the install does the same with the
+    # parts of it that the build made. The shared libraries are copied into it once they are installed, below.
+    set(bundle_contents_dir "bundle/${LADYBIRD_EXECUTABLE_NAME}.app/Contents")
+    install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/Info.plist" DESTINATION "${bundle_contents_dir}" COMPONENT ladybird_Runtime)
+    # NB: The build signs the bundle (sign_ladybird_bundle), so its seal is there to install. CPack signs the staged
+    #     bundle again and so rewrites the seal, but its archive takes in only the files that were installed: a seal that
+    #     wasn't would be left out, and the archived bundle would not verify.
+    install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/_CodeSignature/CodeResources"
+        DESTINATION "${bundle_contents_dir}/_CodeSignature" COMPONENT ladybird_Runtime)
+    install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/Resources/app_icon.icns" DESTINATION "${bundle_contents_dir}/Resources"
+        COMPONENT ladybird_Runtime)
+    if (LADYBIRD_COMPILE_ICON_COMPOSER_ICON)
+        install(FILES "${LADYBIRD_BUNDLE_DIR}/Contents/Resources/Assets.car" DESTINATION "${bundle_contents_dir}/Resources"
             COMPONENT ladybird_Runtime)
+    endif()
+    if (LADYBIRD_ENABLE_SPARKLE)
+        install(DIRECTORY "${LADYBIRD_BUNDLE_DIR}/Contents/Frameworks/Sparkle.framework"
+            DESTINATION "${bundle_contents_dir}/Frameworks" USE_SOURCE_PERMISSIONS COMPONENT ladybird_Runtime)
+    endif()
+    install_ladybird_resources("${bundle_contents_dir}/Resources" ladybird_Runtime)
 
     install(FILES "${LADYBIRD_SOURCE_DIR}/Meta/Entitlements.plist" DESTINATION entitlements
         RENAME "${LADYBIRD_EXECUTABLE_NAME}.release.entitlements" COMPONENT ladybird_Runtime)
@@ -96,6 +104,8 @@ install(TARGETS ${all_required_lagom_libraries}
     COMPONENT ladybird_Runtime
     NAMELINK_COMPONENT ladybird_Development
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  ARCHIVE
+    COMPONENT ladybird_Development
   FILE_SET server
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   FILE_SET ladybird
@@ -138,6 +148,20 @@ if (vcpkg_runtime_dependencies)
                 platforms/QCocoaIntegrationPlugin
                 styles/QMacStylePlugin
             )
+        endif()
+    elseif (WIN32)
+        set(vcpkg_library_install_dir ${ladybird_executable_install_dir})
+        set(qt_plugins_dir ${ladybird_executable_install_dir})
+        set(qt_plugins
+            imageformats/QGifPlugin
+            imageformats/QICOPlugin
+            imageformats/QJpegPlugin
+            platforms/QOffscreenIntegrationPlugin
+            platforms/QWindowsIntegrationPlugin
+            styles/QModernWindowsStylePlugin
+        )
+        if (TARGET Qt6::Positioning)
+            list(APPEND qt_plugins position/QGeoPositionInfoSourceFactoryWinRTPlugin)
         endif()
     elseif (LINUX AND "qt" IN_LIST VCPKG_MANIFEST_FEATURES)
         # Keep the vcpkg plugin layout, whose relative runtime paths point to lib/.
@@ -212,8 +236,23 @@ if (vcpkg_runtime_dependencies)
         endif()
     endif()
 
+    # LibMediaCodecs loads the bundled FFmpeg at runtime on Linux. Add it to the dependency set to collect the libraries
+    # it depends on as well.
+    if (TARGET BundledFFmpeg::AVCODEC)
+        install(IMPORTED_RUNTIME_ARTIFACTS BundledFFmpeg::AVCODEC BundledFFmpeg::LIBSWRESAMPLE
+            RUNTIME_DEPENDENCY_SET ladybird_vcpkg_libraries
+            LIBRARY DESTINATION ${vcpkg_library_install_dir} COMPONENT ladybird_Runtime
+        )
+    endif()
+
     ladybird_install_vcpkg_libraries(ladybird_vcpkg_libraries
         DESTINATION "${vcpkg_library_install_dir}" COMPONENT ladybird_Runtime)
+endif()
+
+if (MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ${ladybird_executable_install_dir})
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT ladybird_Runtime)
+    include(InstallRequiredSystemLibraries)
 endif()
 
 if (LADYBIRD_GENERATE_SYMBOL_FILES)
@@ -225,10 +264,6 @@ if (LADYBIRD_GENERATE_SYMBOL_FILES)
             set(name ${target})
         endif()
         if (APPLE)
-            get_target_property(is_bundle ${target} MACOSX_BUNDLE)
-            if (is_bundle)
-                string(APPEND name ".app")
-            endif()
             set(symbol_file "${symbol_files_dir}/${name}.dSYM")
             set(output "${symbol_file}/Contents/Info.plist")
             set(command dsymutil "$<TARGET_FILE:${target}>" -o "${symbol_file}")
@@ -292,7 +327,6 @@ install(
 )
 
 if (NOT APPLE)
-    # On macOS the resources are handled via the MACOSX_PACKAGE_LOCATION property on each resource file
     install_ladybird_resources("${CMAKE_INSTALL_DATADIR}/Lagom" ladybird_Runtime)
 endif()
 
@@ -364,6 +398,7 @@ endif()
 if (LINUX)
     set(system_integration_dir "${CMAKE_CURRENT_BINARY_DIR}/system_integration")
     set(packaged_ladybird "${LADYBIRD_PACKAGE_INSTALL_PREFIX}/bin/${LADYBIRD_EXECUTABLE_NAME}")
+    # NB: The files are configured from their templates above, which configure_file() already makes CMake depend on.
     foreach (file IN ITEMS ${LADYBIRD_APP_ID}.desktop ${LADYBIRD_APP_ID}.service)
         file(READ "${freedesktop_dir}/${file}" contents)
         string(REGEX REPLACE "Exec=${LADYBIRD_EXECUTABLE_NAME}( |\n|$)" "Exec=${packaged_ladybird}\\1" contents "${contents}")

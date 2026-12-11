@@ -47,10 +47,10 @@ FORBIDDEN = (
 MENU_TEXT_CALL = re.compile(
     r"(?:(?:\.|->)(?:addAction|addMenu|setTitle)|\bAction::create(?:_checkable)?|\bMenu::create|\bnew\s+QAction|\bnew\s+QMenu)\s*\("
 )
-# A first argument that is a string literal, a translated literal, plain_menu_text(), the browser's own actions, or a
-# QAction/QMenu/icon (the overloads that take no text).
+# A first argument that is a string literal, a translated literal, plain_menu_text(), the browser's own actions, the text
+# of the application's own actions, or a QAction/QMenu/icon (the overloads that take no text).
 ALLOWED_MENU_ARGUMENT = re.compile(
-    r"""\s*(\)|"|u"|(\w+\s*\?\s*)?(QObject::)?tr\s*\(\s*"|QString\s*\(\s*"|plain_menu_text\s*\(|create_application_(action|menu)\s*\(|[\w:.>-]*action[\w:.>-]*(\(\))?\s*[,)]|[\w:.>-]*[Mm]enu\b[\w:.>-]*(\(\))?\s*\)|[\w:.>-]*icon[\w:.>-]*(\([^)]*\))?\s*,)"""
+    r"""\s*(\)|"|u"|(\w+\s*\?\s*)?(QObject::)?tr\s*\(\s*"|QString\s*\(\s*"|plain_menu_text\s*\(|create_application_(action|menu)\s*\(|[\w:.>-]*action[\w:.>-]*(\(\))?\s*[,)]|application\.\w+_action\(\)->text\(\)\s*[,)]|[\w:.>-]*[Mm]enu\b[\w:.>-]*(\(\))?\s*\)|[\w:.>-]*icon[\w:.>-]*(\([^)]*\))?\s*,)"""
 )
 
 

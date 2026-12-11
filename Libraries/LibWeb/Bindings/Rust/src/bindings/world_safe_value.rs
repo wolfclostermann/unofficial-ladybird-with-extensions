@@ -7,9 +7,10 @@
 //! JS values that objects shared between wrapper worlds keep. The implementation is LibWeb's C++
 //! Bindings::WorldSafeValue (Libraries/LibWeb/Bindings/WorldSafeValue.h), so that there is one.
 
-use core::ptr::null_mut;
+use core::ffi::c_void;
+use core::ptr::{NonNull, null_mut};
 
-use libjs_rust::api::{Trace, Value, Vm};
+use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
 
 use crate::bindings::CallContext;
 use crate::bindings::cpp_cell::CppCell;
@@ -17,8 +18,7 @@ use crate::bindings::services::{web_bindings_world_safe_value_get, web_bindings_
 
 /// A JS value that an object shared between wrapper worlds keeps, such as the detail of an event. Script of the world
 /// that stored it reads the value itself, and script of any other world a copy of it.
-#[derive(Trace)]
-#[gc(crate = libjs_rust)]
+#[derive(Clone, Trace)]
 pub(crate) struct WorldSafeValue {
     value: Value,
     state: Option<CppCell>,
@@ -48,10 +48,14 @@ impl WorldSafeValue {
 
     /// The value as script of the realm of the call context may see it.
     pub(crate) fn get(&self, cx: &CallContext) -> Value {
+        self.get_in_realm(cx.realm())
+    }
+
+    /// The value as script of the realm may see it, for the implementation to hand to script of that realm.
+    pub(crate) fn get_in_realm(&self, realm: Gc<Realm>) -> Value {
         if !self.value.is_object() {
             return self.value;
         }
-        let realm = cx.realm();
         if self.state.is_none() && self.value.as_object().shape().realm() == realm {
             return self.value;
         }
@@ -64,6 +68,21 @@ impl WorldSafeValue {
                 state,
             ))
         }
+    }
+
+    /// A WorldSafeValue that LibWeb's C++ code keeps, with the state that the C++ Bindings::WorldSafeValue has for it,
+    /// which may be null, so that it stays the value that the script that stored it handed over.
+    ///
+    /// # Safety
+    ///
+    /// The state must be none or a live Bindings::WorldSafeValueState of the value.
+    pub(crate) unsafe fn from_cpp(value: Value, state: Option<NonNull<c_void>>) -> Self {
+        let state = match state {
+            // SAFETY: Guaranteed by the caller.
+            Some(state) if value.is_object() => Some(unsafe { CppCell::from_raw(state.as_ptr()) }),
+            _ => None,
+        };
+        Self { value, state }
     }
 
     /// The value itself, for steps of the implementation that never hand it to script.

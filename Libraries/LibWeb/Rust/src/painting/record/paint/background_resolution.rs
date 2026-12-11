@@ -85,9 +85,28 @@ pub(crate) struct ResolvedBackground<'a> {
     pub border: FfiPixelBox,
     pub layers: Vec<ResolvedBackgroundLayer<'a>>,
     pub paintable_layer_count: usize,
-    pub needs_text_clip: bool,
+    pub color_clips_to_text: bool,
     pub background_rect: CssPixelRect,
     pub color: libgfx_rust::Color,
+}
+
+// https://drafts.csswg.org/css-backgrounds-4/#valdef-background-clip-text
+impl ResolvedBackground<'_> {
+    pub fn clips_any_part_to_text(&self) -> bool {
+        self.color_clips_to_text
+            || self
+                .layers
+                .iter()
+                .any(|layer| layer.clip == css_enums::background_box::TEXT)
+    }
+
+    pub fn clips_every_part_to_text(&self) -> bool {
+        self.color_clips_to_text
+            && self
+                .layers
+                .iter()
+                .all(|layer| layer.clip == css_enums::background_box::TEXT)
+    }
 }
 
 pub(crate) struct BackgroundPaintInputs<'a> {
@@ -757,7 +776,7 @@ fn resolve_layers<'a, O: Observer>(
         border,
         layers: resolved_layers,
         paintable_layer_count,
-        needs_text_clip: background_color_clip == css_enums::background_box::TEXT,
+        color_clips_to_text: background_color_clip == css_enums::background_box::TEXT,
         background_rect: border_rect,
         color: background_color,
     }
@@ -895,6 +914,17 @@ pub(crate) fn root_paint_covers_canvas(arena: &impl PaintRead, root: NodeSlotId)
     })
 }
 
+/// Whether the root element's clip path clips the root background, which it then paints alone, inside that clip.
+/// https://drafts.fxtf.org/compositing/#pagebackdrop
+/// The root element group includes the root background, so the clip of the root element applies to it, and the
+/// canvas outside shows only the root group's backdrop.
+pub(crate) fn root_clip_path_clips_root_background(arena: &impl PaintRead, root: NodeSlotId) -> bool {
+    root_paint_covers_canvas(arena, root)
+        && arena
+            .node_style_if_live(root)
+            .is_some_and(|style| style_queries::clip_path_has_value(style.mask()))
+}
+
 /// The root background covers the viewport and everything it can scroll to. Moving the viewport
 /// inside that area does not change the recorded background; growing it does.
 pub(crate) fn root_background_canvas_rect(
@@ -949,7 +979,7 @@ pub(crate) fn resolve_background_for_paint<'a, O: Observer>(
             border: FfiPixelBox::default(),
             layers: Vec::new(),
             paintable_layer_count: 0,
-            needs_text_clip: false,
+            color_clips_to_text: false,
             background_rect: CssPixelRect::default(),
             color: libgfx_rust::Color(0),
         },

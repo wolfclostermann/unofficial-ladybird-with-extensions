@@ -20,6 +20,7 @@ else()
     set(js_jit_default OFF)
 endif()
 option(ENABLE_JS_JIT "Enable the optimizing JIT for JavaScript" ${js_jit_default})
+option(ENABLE_VAAPI "Decode video through VA-API on Linux, which needs libva's headers to build" ON)
 
 set(LADYBIRD_CACHE_DIR "${PROJECT_BINARY_DIR}/../caches" CACHE PATH "Location of shared cache of downloaded files")
 option(ENABLE_NETWORK_DOWNLOADS "Allow downloads of required files. If OFF, required files must already be present in LADYBIRD_CACHE_DIR" ON)
@@ -59,6 +60,10 @@ option(LADYBIRD_BASELINE_CPU_TARGET "Use a common CPU baseline for portable bina
 
 set(LADYBIRD_VERSION "" CACHE STRING "Version of a release, such as 2026.46.0")
 set(LADYBIRD_BROWSER_VERSION "${PROJECT_VERSION}")
+
+# The fork's builds all share its app ID as their bundle identifier, since the UI compares the bundle identifier that
+# macOS reports with BROWSER_APP_ID to recognise itself.
+set(LADYBIRD_BUNDLE_IDENTIFIER "${LADYBIRD_APP_ID}")
 if (NOT LADYBIRD_VERSION STREQUAL "")
     set(LADYBIRD_BROWSER_VERSION "${LADYBIRD_VERSION}")
 endif()

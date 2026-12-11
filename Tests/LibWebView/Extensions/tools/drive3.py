@@ -74,7 +74,7 @@ server = subprocess.Popen(
 log = open(os.path.join(S, "webdriver-3.log"), "w")
 wd = subprocess.Popen(
     [
-        os.path.join(BIN, "WebDriver"),
+        os.path.join(BIN, "ladybird-driver"),
         "--headless",
         f"--port={PORT}",
         f"--profile-path={PROFILE}",

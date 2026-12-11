@@ -11,6 +11,7 @@
 #include <AK/Error.h>
 #include <AK/LexicalPath.h>
 #include <AK/StringView.h>
+#include <AK/Time.h>
 #include <LibCore/File.h>
 
 namespace FileSystem {
@@ -20,16 +21,16 @@ ErrorOr<ByteString> absolute_path(StringView path);
 ErrorOr<ByteString> real_path(StringView path);
 
 bool exists(StringView path);
-bool exists(int fd);
-
 bool is_regular_file(StringView path);
-bool is_regular_file(int fd);
-
 bool is_directory(StringView path);
-bool is_directory(int fd);
-
 bool is_link(StringView path);
+
+#if !defined(AK_OS_WINDOWS)
+bool exists(int fd);
+bool is_regular_file(int fd);
+bool is_directory(int fd);
 bool is_link(int fd);
+#endif
 
 enum class RecursionMode {
     Allowed,
@@ -54,7 +55,9 @@ ErrorOr<void> rename_without_replacing(StringView destination_path, StringView s
 // or anything but one of the two. Fails with ENOTSUP where the system or file system cannot, leaving both as they are.
 ErrorOr<void> exchange(StringView first_path, StringView second_path);
 ErrorOr<void> remove(StringView path, RecursionMode);
-ErrorOr<off_t> size_from_stat(StringView path);
+ErrorOr<void> remove_directory(StringView path);
+ErrorOr<u64> size_from_stat(StringView path);
+ErrorOr<void> set_modification_time(StringView path, UnixDateTime);
 
 struct DiskSpace {
     u64 free_bytes { 0 };

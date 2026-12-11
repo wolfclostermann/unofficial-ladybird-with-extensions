@@ -66,8 +66,8 @@ impl LayoutStyleRef {
         std::ptr::NonNull::new(pointer.cast_mut()).map(|pointer| Self(pointer.cast()))
     }
 
-    pub(crate) fn as_ptr(self) -> *const c_void {
-        self.0.as_ptr().cast_const().cast()
+    pub(crate) fn as_ptr(self) -> *const crate::css::computed_value_views::StyleRecordGroups {
+        self.0.as_ptr().cast_const()
     }
 
     /// A style no read reaches, for a row a test lays out without reading its style.
@@ -229,7 +229,8 @@ impl NodeFlag {
         | Self::UsesButtonLayout as u32
         | Self::IsEditingHost as u32
         | Self::IsBody as u32
-        | Self::ReplacedBoxCanHaveChildren as u32;
+        | Self::ReplacedBoxCanHaveChildren as u32
+        | Self::ProducesLineBoxFragmentWhenEmpty as u32;
 }
 
 /// Facts a node takes from its ancestors. They are derived when the node is attached or its

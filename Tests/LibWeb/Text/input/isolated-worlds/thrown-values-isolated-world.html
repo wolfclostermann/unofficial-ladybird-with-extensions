@@ -1,0 +1,69 @@
+<!doctype html>
+<script src="../include.js"></script>
+<script>
+    promiseTest(async () => {
+        const evaluate = source => internals.evaluateInIsolatedWorld(1, source);
+        evaluate("globalThis.__iso = 'SECRET'");
+        const reachesIsolatedWorld = value => {
+            try {
+                return value.constructor.constructor("return globalThis.__iso")() === "SECRET";
+            } catch {
+                return false;
+            }
+        };
+
+        // The isolated world aborts a signal with a reason of its own, and hands the page the signal, whose wrapper the
+        // page gets as its own.
+        let signal;
+        document.addEventListener(
+            "from-isolated-world",
+            event => {
+                signal = event.detail.signal;
+            },
+            { once: true }
+        );
+        evaluate(`const controller = new AbortController();
+            controller.abort({ secret: "reason", fn() {} });
+            document.dispatchEvent(new CustomEvent("from-isolated-world", { detail: { signal: controller.signal } }));`);
+        println(`the page got its own wrapper of the signal: ${signal instanceof AbortSignal}`);
+
+        // AbortSignal.throwIfAborted() throws the abort reason, which is the isolated world's.
+        let thrown;
+        try {
+            signal.throwIfAborted();
+        } catch (error) {
+            thrown = error;
+        }
+        println(`the thrown reason is not the isolated world's: ${!reachesIsolatedWorld(thrown)}`);
+        println(`the thrown reason is a copy: ${thrown?.secret === "reason" && thrown?.fn === null}`);
+        println(`AbortSignal.reason is not the isolated world's: ${!reachesIsolatedWorld(signal.reason)}`);
+
+        // A WindowProxy of the isolated world whose browsing context is gone does not reach the page. The iframe's
+        // document is destroyed, which leaves its WindowProxies without a browsing context, after the removal.
+        const iframe = document.createElement("iframe");
+        document.body.appendChild(iframe);
+        evaluate("globalThis.__frameWindow = document.querySelector('iframe').contentWindow");
+        iframe.remove();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        let source = "unset";
+        window.addEventListener(
+            "message",
+            event => {
+                source = event.source;
+            },
+            { once: true }
+        );
+        evaluate("dispatchEvent(new MessageEvent('message', { source: __frameWindow }))");
+        println(`MessageEvent.source of a discarded isolated WindowProxy: ${source === null ? "null" : typeof source}`);
+
+        // A page's own thrown values are unchanged.
+        const ownReason = { own: true };
+        const controller = new AbortController();
+        controller.abort(ownReason);
+        try {
+            controller.signal.throwIfAborted();
+        } catch (error) {
+            println(`the page's own reason is thrown unchanged: ${error === ownReason}`);
+        }
+    });
+</script>

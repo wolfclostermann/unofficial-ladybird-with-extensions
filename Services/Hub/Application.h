@@ -10,8 +10,8 @@
 #include <LibCore/Promise.h>
 #include <LibMain/Main.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/DefaultBrowser.h>
-#include <LibWebView/MicrophoneAuthorizer.h>
 #include <LibWebView/NotificationBackend.h>
 #include <LibWebView/PictureInPictureWindow.h>
 
@@ -38,6 +38,7 @@ public:
     virtual bool platform_reports_scroll_momentum() const = 0;
     virtual bool platform_scrolls_elastically() const = 0;
     virtual bool platform_scrollbar_track_press_jumps() const = 0;
+    virtual bool platform_scrollbars_always_shown() const = 0;
     virtual bool platform_prefers_reduced_motion() const = 0;
     virtual bool platform_prefers_more_contrast() const = 0;
     virtual Vector<String> platform_preferred_languages() const = 0;
@@ -53,7 +54,8 @@ public:
     // The host is going away, and takes no more calls.
     void detach_from_host() { m_host = nullptr; }
 
-    View& create_view(View::InitialState, Optional<WebView::CanonicalTraversable&> = {});
+    View& create_view(View::InitialState, WebView::CanonicalTraversable&);
+    View* create_view_for_new_tab(View::InitialState);
     void destroy_view(u64 view_id);
     void destroy_all_views() { m_views.clear(); }
 
@@ -122,7 +124,7 @@ private:
     virtual void did_clear_history_since(UnixDateTime) const override;
     virtual void quit_for_signal() override;
     virtual NonnullOwnPtr<WebView::DefaultBrowser> create_default_browser() override;
-    virtual NonnullOwnPtr<WebView::MicrophoneAuthorizer> create_microphone_authorizer() override;
+    virtual NonnullOwnPtr<WebView::CaptureAuthorizer> create_capture_authorizer() override;
     virtual NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend() override;
     virtual OwnPtr<WebView::MediaSessionPlatformBackend> create_media_session_platform_backend() override;
     virtual bool captures_browser_crashes() const override { return true; }
@@ -146,6 +148,7 @@ private:
     virtual bool platform_reports_scroll_momentum() const override;
     virtual bool platform_scrolls_elastically() const override;
     virtual bool platform_scrollbar_track_press_jumps() const override;
+    virtual bool platform_scrollbars_always_shown() const override;
     virtual bool platform_prefers_reduced_motion() const override;
     virtual bool platform_prefers_more_contrast() const override;
     virtual Vector<String> platform_preferred_languages() const override;

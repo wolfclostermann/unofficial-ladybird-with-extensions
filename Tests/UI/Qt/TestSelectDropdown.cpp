@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QListWidget>
+#include <QPointer>
 #include <QTimer>
 #include <QWidget>
 
@@ -197,6 +198,28 @@ TEST_CASE(closing_without_reporting_reports_nothing)
     EXPECT(!report.selected_item_id.has_value());
 }
 
+TEST_CASE(deleting_the_dropdown_while_it_is_open_reports_nothing)
+{
+    QWidget web_view;
+    web_view.resize(800, 600);
+    web_view.show();
+
+    auto* dropdown = new Ladybird::SelectDropdown(&web_view);
+    QPointer guard { dropdown };
+    Report report;
+    record_reports(*dropdown, report);
+
+    // A deferred deletion requested from inside the menu's event loop runs in that loop, as when a tab closes.
+    QTimer::singleShot(0, dropdown, [&] {
+        dropdown->setActiveAction(dropdown->actions()[1]);
+        dropdown->deleteLater();
+    });
+    dropdown->open(QPoint { 10, 10 }, 100, three_options());
+
+    EXPECT(guard.isNull());
+    EXPECT_EQ(report.calls, 0);
+}
+
 TEST_CASE(long_dropdown_limits_its_height_and_keeps_the_last_option_reachable)
 {
     QWidget web_view;
@@ -263,4 +286,38 @@ TEST_CASE(canceling_a_long_dropdown_preserves_the_selected_option_and_reports_no
     });
     EXPECT_EQ(report.calls, 1);
     EXPECT(!report.selected_item_id.has_value());
+}
+
+TEST_CASE(labels_show_their_ampersands)
+{
+    QWidget web_view;
+    web_view.resize(800, 600);
+    web_view.show();
+    Ladybird::SelectDropdown dropdown(&web_view);
+
+    Vector<Web::HTML::SelectItemOption> grouped_options;
+    grouped_options.append(Web::HTML::SelectItemOption { .id = 2, .label = "A&B"_utf16 });
+    Vector<Web::HTML::SelectItem> items;
+    items.append(Web::HTML::SelectItemOption { .id = 1, .label = "Tom & Jerry"_utf16 });
+    items.append(Web::HTML::SelectItemOptionGroup { .label = "Q&A"_utf16, .items = move(grouped_options) });
+
+    open_and_interact(dropdown, items, [&] {
+        // A menu shows a doubled ampersand as one.
+        auto actions = dropdown.actions();
+        EXPECT_EQ(actions[0]->text(), "Tom && Jerry");
+        EXPECT_EQ(actions[1]->text(), "Q&&A");
+        EXPECT_EQ(actions[2]->text(), "    A&&B");
+        dropdown.close();
+    });
+
+    for (u32 id = 3; id <= 25; ++id)
+        items.append(Web::HTML::SelectItemOption { .id = id, .label = Utf16String::formatted("Option {}", id) });
+    open_and_interact(dropdown, items, [&] {
+        auto* list = dropdown.findChild<QListWidget*>();
+        VERIFY(list);
+        EXPECT_EQ(list->item(0)->text(), "Tom & Jerry");
+        EXPECT_EQ(list->item(1)->text(), "Q&A");
+        EXPECT_EQ(list->item(2)->text(), "    A&B");
+        dropdown.close();
+    });
 }

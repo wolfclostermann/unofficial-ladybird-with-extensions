@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 # The harness reads LADYBIRD_BINARY as the path to the Ladybird executable.
-# Default to Build/release/bin/Ladybird for local runs.
+# Default to Build/release/bin/unofficial-ladybird-with-extensions for local runs.
 # ctest sets this explicitly to $<TARGET_FILE:ladybird>.
 : "${LADYBIRD_BINARY:=${REPO_ROOT}/Build/release/bin/unofficial-ladybird-with-extensions}"
 export LADYBIRD_BINARY

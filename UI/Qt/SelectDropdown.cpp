@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QListWidget>
+#include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
 #include <QVariant>
@@ -55,7 +56,7 @@ void SelectDropdown::open(QPoint const& global_position, int minimum_width, Vect
     auto add_menu_item = [this](Web::HTML::SelectItemOption const& item_option, bool in_option_group) {
         auto label = in_option_group ? qformatted("    {}", item_option.label) : qstring_from_utf16_string(item_option.label);
 
-        QAction* action = new QAction(label, this);
+        QAction* action = new QAction(escape_ampersands(label), this);
         action->setCheckable(true);
         action->setChecked(item_option.selected);
         action->setDisabled(item_option.disabled);
@@ -66,7 +67,7 @@ void SelectDropdown::open(QPoint const& global_position, int minimum_width, Vect
     for (auto const& item : items) {
         if (item.has<Web::HTML::SelectItemOptionGroup>()) {
             auto const& item_option_group = item.get<Web::HTML::SelectItemOptionGroup>();
-            QAction* subtitle = new QAction(qstring_from_utf16_string(item_option_group.label), this);
+            QAction* subtitle = new QAction(escape_ampersands(qstring_from_utf16_string(item_option_group.label)), this);
             subtitle->setDisabled(true);
             addAction(subtitle);
 
@@ -93,7 +94,7 @@ void SelectDropdown::open(QPoint const& global_position, int minimum_width, Vect
         list->setSelectionMode(QAbstractItemView::SingleSelection);
         int row_height = 0;
         for (auto* action : menu_actions) {
-            auto* item = new QListWidgetItem(action->text(), list);
+            auto* item = new QListWidgetItem(unescape_ampersands(action->text()), list);
             item->setData(Qt::UserRole, action->data());
             auto size = actionGeometry(action).size();
             item->setSizeHint(size);
@@ -132,8 +133,14 @@ void SelectDropdown::open(QPoint const& global_position, int minimum_width, Vect
         list->setFocus();
     }
 
+    // NB: The menu's event loop can delete the dropdown, along with the view it reports to.
+    QPointer self { this };
+    auto* action = exec(global_position);
+    if (!self)
+        return;
+
     // A highlighted action alone does not indicate a choice: Escape and an outside click also dismiss the menu.
-    if (auto* action = exec(global_position); action && action->data().isValid())
+    if (action && action->data().isValid())
         chosen_item_id = action->data().toUInt();
 
     if (exchange(m_suppress_close_report, false))

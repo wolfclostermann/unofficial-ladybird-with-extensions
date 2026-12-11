@@ -1,0 +1,55 @@
+<!doctype html>
+<script src="../include.js"></script>
+<script>
+    // The iframe's process reports a same-document navigation as the document a cross-document navigation populated,
+    // while the old document unloads, before the Hub process has made the new one active. The Hub process builds the
+    // entry from the entry active then, the old document's, and must not apply it once the new document is active: the
+    // entry would give the old document state the new document's URL, and become active with no document.
+    promiseTest(async () => {
+        const remoteUrl = new URL(
+            await httpTestServer().createEcho("GET", "/same-document-navigation-of-a-populated-document", {
+                status: 200,
+                headers: { "Content-Type": "text/html" },
+                body: `<!DOCTYPE html><script>
+                    if (location.search === "?next") {
+                        parent.postMessage("next", "*");
+                    } else {
+                        const next = new URL("?next", location.href).href;
+                        const fields = JSON.stringify({ url: next + "#planted", as_next_populated_document: true });
+                        addEventListener("pagehide", () => history.pushState(null, "", "#pushed"));
+                        // NB: After the load event, so that the navigation pushes an entry rather than replacing one.
+                        addEventListener("load", () => setTimeout(() => {
+                            internals.sendExtensionIpcForTesting("finalize_same_document", fields).then(() => {
+                                location.href = next;
+                            });
+                        }));
+                    }
+                <\/script>`,
+            })
+        );
+        remoteUrl.hostname = uniqueLocalhostHostname("same-document-navigation-of-a-populated-document");
+
+        const loaded = new Promise(resolve => window.addEventListener("message", resolve, { once: true }));
+        const iframe = document.createElement("iframe");
+        iframe.src = remoteUrl;
+        document.body.appendChild(iframe);
+        await loaded;
+
+        const iframeEntryURLs = () => {
+            const history = JSON.parse(internals.dumpUIProcessSessionHistory());
+            const urls = [];
+            for (const entry of history.entries) {
+                for (const nestedHistory of entry.nestedHistories) {
+                    for (const nestedEntry of nestedHistory.entries) urls.push(nestedEntry.url);
+                }
+            }
+            return urls;
+        };
+
+        // Give the Hub process time to run the queued same-document navigation.
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const urls = [...new Set(iframeEntryURLs())];
+        println(`iframe entries: ${urls.map(url => (new URL(url).search || "(none)") + new URL(url).hash).join(", ")}`);
+        println(`the iframe's process is alive: ${remoteFrameCount() === 1}`);
+    });
+</script>

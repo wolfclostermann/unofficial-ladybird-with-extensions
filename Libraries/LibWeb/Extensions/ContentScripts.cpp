@@ -17,8 +17,9 @@
 #include <LibJS/Runtime/NativeFunction.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
-#include <LibJS/ScriptCompilation.h>
-#include <LibJS/SourceCode.h>
+#include <LibJS/Script.h>
+#include <LibFetch/Fetch/Fetching/ExtensionHooks.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWeb/Bindings/HostDefined.h>
@@ -30,7 +31,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Extensions/ContentScripts.h>
 #include <LibWeb/Extensions/ExtensionContext.h>
-#include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
@@ -198,6 +198,12 @@ ErrorOr<void> set_extensions_from_json(StringView json)
     }
 
     extensions() = move(new_extensions);
+
+    // NB: Fetch is in LibFetch, which does not link LibWeb, and asks about extensions through these hooks.
+    Fetch::Fetching::set_extension_hooks({
+        .request_bypasses_content_security_policy = request_bypasses_content_security_policy,
+        .request_bypasses_cors = request_bypasses_cors,
+    });
     return {};
 }
 
@@ -246,10 +252,7 @@ static bool content_script_matches(DOM::Document const& document, Extension cons
 
 static void run_script_in_realm(JS::Realm& realm, HTML::EnvironmentSettingsObject& settings, String const& filename, Utf16String source)
 {
-    auto display_filename = Utf16String::from_utf8(filename);
-    auto source_code = JS::SourceCode::create(display_filename, source);
-    auto parsed = JS::ParsedProgram::parse(move(source), JS::ProgramType::Script, 1);
-    auto script = JS::create_script(move(parsed), move(source_code), realm, filename, nullptr);
+    auto script = JS::Script::parse(source.utf16_view(), realm, filename);
     if (script.is_error()) {
         dbgln("Extensions: Failed to parse content script {}: {}", filename, script.error().first().to_utf16_string());
         return;
@@ -414,9 +417,7 @@ static constexpr StringView report_result_source = R"~~~(
 
 static JS::ThrowCompletionOr<JS::Value> evaluate_in_realm(JS::Realm& realm, HTML::EnvironmentSettingsObject& settings, String const& filename, Utf16String source)
 {
-    auto source_code = JS::SourceCode::create(Utf16String::from_utf8(filename), source);
-    auto parsed = JS::ParsedProgram::parse(move(source), JS::ProgramType::Script, 1);
-    auto script = JS::create_script(move(parsed), move(source_code), realm, filename, nullptr);
+    auto script = JS::Script::parse(source.utf16_view(), realm, filename);
     if (script.is_error())
         return realm.vm().throw_completion<JS::SyntaxError>(script.error().first().to_utf16_string());
 
@@ -587,7 +588,7 @@ void inject_into_frames(Page& page, String const& extension_id, String const& ta
     for (size_t i = 0; i < documents.size(); ++i) {
         auto& document = documents[i];
         auto frame_id = document_frame_ids[i];
-        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_realm(*document->window()).global_object(), GC::create_function<void()>(document->heap(), GC::captures(document, frame_id, results, extension_id, details_json), [](auto& document, auto& frame_id, auto& results, auto& extension_id, auto& details_json) {
+        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(*document->window()), GC::create_function<void()>(document->heap(), GC::captures(document, frame_id, results, extension_id, details_json), [](auto& document, auto& frame_id, auto& results, auto& extension_id, auto& details_json) {
             auto const* extension = extension_with_id(extension_id);
             auto details = JsonParser::parse(details_json);
             if (!extension || !document->window() || !is_still_the_checked_document(*document)) {

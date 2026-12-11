@@ -1,0 +1,13 @@
+the page is cross-origin isolated: true
+the isolated world gets a SharedArrayBuffer from the page's detail: false
+the isolated world writes to the page's memory: false
+the isolated world gets a WebAssembly.Module from the page's detail: false
+the isolated world gets the page's WebAssembly.Memory: false
+the isolated world writes to the page's memory: false
+the page gets the isolated world's SharedArrayBuffer: false
+the page writes to the isolated world's memory: false
+the page gets the isolated world's WebAssembly.Module: false
+the isolated world gets a SharedArrayBuffer from the mark's detail: false
+the isolated world writes to the page's memory: false
+the isolated world gets a WebAssembly.Module from the mark's detail: false
+the isolated world gets a WebAssembly.Module that is the mark's detail: false

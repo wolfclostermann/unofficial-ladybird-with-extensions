@@ -95,12 +95,12 @@ Goal: load unpacked Chrome extensions with `--load-extension=<dir>`, starting wi
   script injection and file requests.
 - `LibWebView/Application.*`, `WebContentPage.*`, `CanonicalNavigable.cpp`, `CanonicalTraversable.cpp`,
   `ViewImplementation.cpp`, `Services/Hub/*`, `UI/Qt/*`: lifecycle hooks, background views and tab order.
-- `LibWeb/WebAuthn/*.idl` and their Rust bindings: `PublicKeyCredential` and the `Authenticator*Response` interfaces,
-  which password managers such as Bitwarden build their passkey results on. Ladybird has no authenticator, so a page
-  that only checked for `PublicKeyCredential` would think it had passkeys: the interfaces are marked
-  `[OnlyWithExtensions]` (`Meta/Utils/webidl_parser.py`, `Meta/Generators/libweb_bindings/intrinsics.py`) and exist
-  only while an extension is loaded. A browser without extensions exposes the same interfaces as stock Ladybird. A
-  page keeps the interfaces it was created with if extensions are loaded or removed while it is open.
+- WebAuthn: upstream implements it (`LibWeb/WebAuthentication/`, with platform passkeys in the browser process), so
+  the fork's `[OnlyWithExtensions]` stubs of `PublicKeyCredential` and the `Authenticator*Response` interfaces, which
+  password managers such as Bitwarden build their passkey results on, were removed after the 2026.49.2 merge. The
+  interfaces are now exposed with or without extensions, as in stock Ladybird. The `[OnlyWithExtensions]` extended
+  attribute is still supported by the generators (`Meta/Utils/webidl_parser.py`,
+  `Meta/Generators/libweb_bindings/intrinsics.py`), though no interface uses it.
 
 Every hook returns early when no extension is loaded, so a browser started without `--load-extension` should behave
 as before.
@@ -291,7 +291,9 @@ choose differently:
    by step.
 3. **Special cases inside core engine code.** Origin computation, secure-context checks, CSP, Fetch, the resource
    loader, `Document` and style cascading now all know about extensions. Upstream tends to keep such things out of
-   the core algorithms.
+   the core algorithms. `chrome-extension:` URLs having a tuple origin also changes what the imported WPT URL origin
+   tests expect for `<chrome-extension://x:0>` (`url/a-element-origin.txt`, `url/url-origin.any.txt`): their
+   expectations are rebaselined to this fork's answer, so those two subtests fail against the spec on purpose.
 4. **A large browser-process component** (`ExtensionHost`) that accepts calls from renderers and can open tabs,
    navigate them, inject script into them, and read history and bookmarks. Section 4 covers how that is contained.
 5. **No content blocking APIs.** `webRequest` events never fire and `declarativeNetRequest` is missing, so the full
@@ -350,6 +352,8 @@ Each of these is one piece of code that every caller goes through, so that a new
   mode (M5). Every WebUI message is declared `NotNeeded`/`Needed`/`Consumed` (`WebUIActivation.h`, M20).
   `permissions.request` is checked against it in the UI process (M65). A press opens at most one link tab and only
   while it gives activation (M75, M76); a page's script opens link tabs in the foreground (M77).
+  Upstream tests that change settings from the page's script send the message from a WebDriver click instead
+  (`test-webdriver-settings-save-failure.py`, adapted in the 2026.50.1 merge).
 - **One match-pattern type and one injection gate** (`LibWebCommon/Extensions/MatchPattern.h`,
   `InjectionPolicy.h`, M7–M9, M23, M24, M60, M61). Content scripts, `scripting`, host access and `activeTab` go
   through `ExtensionAccess` (`LibWebView/Extensions.h`) and `content_script_matches()`/`is_restricted_for_injection()`
@@ -406,7 +410,7 @@ Each of these is one piece of code that every caller goes through, so that a new
 | `m_pending_dispatches` not cleared | Fixed | M50 |
 | Alarms not clamped | Fixed (Chromium's minimums and rate limit, D20) | M67 (`d094f2d5ea9`) |
 | Synthetic ctrl/cmd-click tabs | Fixed. The review's "unlimited tabs" was WebDriver's exemption; the real issues were banked presses, no consumption and tab-under | M75–M77 (`cc67012a3ac`, `d81088c0362`, `811fd57d8fd`) |
-| `[OnlyWithExtensions]` WebAuthn interfaces reveal that an extension is installed | **Accepted risk** (D8): kept as in `1b8333c05e7`, since exposing them without an authenticator breaks sites for everyone | — |
+| `[OnlyWithExtensions]` WebAuthn interfaces reveal that an extension is installed | Fixed by upstream (D8 no longer applies): upstream's real WebAuthn exposes the interfaces always, and the fork's stubs were removed after the 2026.49.2 merge | upstream 2026.49.2 |
 | `exclude_matches` and a trailing-dot host | Fixed (hosts canonicalized; an invalid `exclude_matches` fails the load) | M8 (`9ac3ade0cbc`) |
 
 ### 4.3 Deliberately stricter than Chromium
@@ -423,6 +427,9 @@ Each of these is one piece of code that every caller goes through, so that a new
   refused (D4, D6).
 - MV2 manifest policies lose unsafe sources with a warning rather than loading as written (D12).
 - A renderer that reports an impossible history URL, or sends extension IPC it could not honestly send, is killed.
+- Values that cross between a page and an isolated world are cloned as for storage: a `SharedArrayBuffer`, a shared
+  `WebAssembly.Memory` and a `WebAssembly.Module` become null, as does every object of the `WebAssembly` namespace,
+  even in a cross-origin isolated page.
 
 ### 4.4 Known gaps and accepted risks
 
@@ -437,7 +444,6 @@ Each of these is one piece of code that every caller goes through, so that a new
   its bundled custom-elements polyfill in its content scripts. The inline menu works. The Bitwarden rig's
   `autofill-shortcut` gate fails in 1 run in 8 to 1 in 4 ("vault list still loading after unlock"; 2 of 8 runs on
   2026-12-02), with and without M42; the cause is not known.
-- WebAuthn interfaces reveal that an extension is installed (accepted, D8, above).
 - `chrome-extension:` origins are secure contexts, as in every browser.
 - WebDriver's key actions are dispatched inside the renderer, so since M76 a page or extension can't open a link tab
   from a WebDriver key press (its mouse input goes through the UI process and can). Tests press keys through the UI

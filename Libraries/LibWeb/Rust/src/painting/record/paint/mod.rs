@@ -13,8 +13,10 @@ pub mod border;
 pub mod border_image;
 pub mod column_rule;
 pub mod fieldset;
+pub mod find_in_page_overlay;
 pub mod form_controls;
 pub mod frameset;
+pub mod gap_decorations;
 pub mod gradient_resolution;
 pub mod inline_box;
 pub mod inspector_overlay;
@@ -71,6 +73,7 @@ pub(crate) fn paint_phase_mask<O: Observer>(
             || style_queries::has_css_borders(style)
             || crate::painting::border_shape::has_border_shape(style)
             || facts.paints_column_rules
+            || facts.paints_gap_decorations
         {
             phases |= PaintPhase::Border.bit();
         }
@@ -152,7 +155,14 @@ fn paint_box_phase<O: Observer>(recorder: &mut PaintRecorder<'_, O>, paintable: 
             } else {
                 paint_base(recorder, paintable, phase);
             }
-            if phase == PaintPhase::Foreground {
+            // https://drafts.csswg.org/css-contain-2/#valdef-content-visibility-hidden
+            // The element skips its contents, which for a replaced element is what it replaces its contents with: its
+            // image, canvas, video frame or the document of its navigable. Its own box still paints.
+            let skips_contents =
+                recorder.source.node_style_if_live(paintable).is_some_and(|style| {
+                    style.content_visibility() == crate::css::css_enums::content_visibility::HIDDEN
+                }) && !crate::layout::node_facts::kind_is_non_devolvable_widget(kind);
+            if phase == PaintPhase::Foreground && !skips_contents {
                 match kind {
                     NodeKind::ImageBox => replaced::paint_image_foreground(recorder, paintable),
                     NodeKind::CanvasBox => replaced::paint_canvas_foreground(recorder, paintable),
@@ -280,6 +290,12 @@ pub(crate) fn paint_base_with<O: Observer>(
         if facts.paints_column_rules {
             let context = recorder.for_descendants_context(paintable);
             recorder.with_context(context, |recorder| column_rule::paint_column_rules(recorder, paintable));
+        }
+        if facts.paints_gap_decorations {
+            let context = recorder.for_descendants_context(paintable);
+            recorder.with_context(context, |recorder| {
+                gap_decorations::paint_gap_decorations(recorder, paintable);
+            });
         }
         recorder.recorder.set_contrast_backdrop(previous);
     }

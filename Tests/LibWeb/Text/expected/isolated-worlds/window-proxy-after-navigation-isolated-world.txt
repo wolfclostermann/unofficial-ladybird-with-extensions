@@ -1,0 +1,22 @@
+== Same origin ==
+microtask in pagehide, window.document: old document
+microtask in pagehide, globalThis.document: old document
+microtask in pagehide, document: old document
+microtask in pagehide, the document getter called on window: old document
+microtask in pagehide, the location getter called on window: about:
+promise reaction after the next document loaded, window.document: old document
+promise reaction after the next document loaded, globalThis.document: old document
+promise reaction after the next document loaded, document: old document
+promise reaction after the next document loaded, the document getter called on window: old document
+promise reaction after the next document loaded, the location getter called on window: about:
+== Cross origin ==
+microtask in pagehide, window.document: old document
+microtask in pagehide, globalThis.document: old document
+microtask in pagehide, document: old document
+microtask in pagehide, the document getter called on window: old document
+microtask in pagehide, the location getter called on window: about:
+promise reaction after the next document loaded, window.document: old document
+promise reaction after the next document loaded, globalThis.document: old document
+promise reaction after the next document loaded, document: old document
+promise reaction after the next document loaded, the document getter called on window: old document
+promise reaction after the next document loaded, the location getter called on window: about:

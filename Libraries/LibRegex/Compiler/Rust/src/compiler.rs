@@ -108,6 +108,15 @@ const NON_WHITESPACE_RANGES: &[CodePointRange] = &[
     char_range(0xFF00, 0x10FFFF),
 ];
 
+/// Whether the character `cp` has a different lowercase and uppercase form, so that it matches more than itself under
+/// case folding.
+fn has_case(cp: u32) -> bool {
+    let Some(ch) = char::from_u32(cp) else {
+        return false;
+    };
+    ch.to_lowercase().next() != ch.to_uppercase().next()
+}
+
 /// Sorts `ranges` and merges the ones that overlap or touch, which the binary search of the VM relies on.
 fn normalize_char_ranges(ranges: &mut ZoneVec<'_, CodePointRange>) {
     // NB: Ranges with the same start always merge, so their order does not matter.
@@ -503,17 +512,11 @@ impl<'z> Compiler<'z> {
     /// Emit a Char or CharNoCase instruction for a single code point,
     /// depending on whether case-insensitive mode is active.
     fn emit_char_maybe_case_fold(&mut self, cp: u32) {
-        if self.effective_ignore_case
-            && let Some(ch) = char::from_u32(cp)
-        {
-            let lower = ch.to_lowercase().next().unwrap_or(ch) as u32;
-            let upper = ch.to_uppercase().next().unwrap_or(ch) as u32;
-            if lower != upper {
-                self.emit(ZoneInstruction::CharNoCase(cp, cp));
-                return;
-            }
+        if self.effective_ignore_case && has_case(cp) {
+            self.emit(ZoneInstruction::CharNoCase(cp, cp));
+        } else {
+            self.emit(ZoneInstruction::Char(cp));
         }
-        self.emit(ZoneInstruction::Char(cp));
     }
 
     fn alloc_register(&mut self) -> u32 {
@@ -660,11 +663,53 @@ impl<'z> Compiler<'z> {
             for term in alt.terms.iter().rev() {
                 self.compile_term(term);
             }
-        } else {
-            for term in alt.terms {
+            return;
+        }
+        let mut terms = alt.terms;
+        while let Some(term) = terms.first() {
+            let run = terms
+                .iter()
+                .take_while(|term| self.literal_code_unit(term).is_some())
+                .count();
+            if run >= 2 {
+                self.emit_literal(&terms[..run]);
+                terms = &terms[run..];
+            } else {
                 self.compile_term(term);
+                terms = &terms[1..];
             }
         }
+    }
+
+    /// The code unit that `term` matches, if it is a single literal character that the VM can match as one code unit
+    /// of a `Literal` instruction: a character of the BMP, and not a surrogate in Unicode mode, where a surrogate of
+    /// the pattern must not match half of a surrogate pair of the input.
+    fn literal_code_unit(&self, term: &Term<'z>) -> Option<u16> {
+        if term.quantifier.is_some() {
+            return None;
+        }
+        let Atom::Literal(code_point) = term.atom else {
+            return None;
+        };
+        let code_unit = u16::try_from(code_point).ok()?;
+        if self.unicode && (0xD800..=0xDFFF).contains(&code_unit) {
+            return None;
+        }
+        Some(code_unit)
+    }
+
+    /// Emit one `Literal` instruction for a run of forward literal terms, which would otherwise be a `Char` or
+    /// `CharNoCase` instruction each.
+    fn emit_literal(&mut self, terms: &[Term<'z>]) {
+        let mut code_units = ZoneVec::with_capacity_in(terms.len(), self.zone);
+        code_units.extend(terms.iter().filter_map(|term| self.literal_code_unit(term)));
+        // NB: A literal of characters without case compares as plain code units, as their `Char` instructions would,
+        //     which keeps it visible to the analyses that only look at case-sensitive literals.
+        let ignore_case = self.effective_ignore_case && code_units.iter().any(|&code_unit| has_case(code_unit.into()));
+        self.emit(ZoneInstruction::Literal {
+            code_units: code_units.into_slice(),
+            ignore_case,
+        });
     }
 
     /// Lower `Term`, delegating to either `CompileAtom` or the quantified path.
@@ -1578,7 +1623,83 @@ impl<'z> Compiler<'z> {
             return;
         }
 
-        self.emit_split_chain(&lengths, |s, len| s.compile_class_set_expression_at_length(expr, *len));
+        self.emit_split_chain(&lengths, |s, len| {
+            if s.class_set_expression_has_choices_at_length(expr, *len) {
+                s.compile_class_set_expression_at_length_atomically(expr, *len);
+            } else {
+                s.compile_class_set_expression_at_length(expr, *len);
+            }
+        });
+    }
+
+    /// Lower `expr` at `length` as a positive lookaround that checks it, followed by `length` code points. Every
+    /// alternative of one length consumes the same code points, so retrying another one can't change the outcome --
+    /// and the lookaround keeps a quantifier around the class from backtracking through every combination of them.
+    fn compile_class_set_expression_at_length_atomically(&mut self, expr: &ClassSetExpression<'z>, length: usize) {
+        let forward = !self.backward;
+        let look_start = self.emit(ZoneInstruction::LookStart {
+            positive: true,
+            forward,
+            end: u32::MAX,
+        });
+        self.compile_class_set_expression_at_length(expr, length);
+        self.emit(ZoneInstruction::LookEnd);
+        let end = self.current_offset();
+        self.instructions[look_start as usize] = ZoneInstruction::LookStart {
+            positive: true,
+            forward,
+            end,
+        };
+        for _ in 0..length {
+            self.emit(ZoneInstruction::AnyChar { dot_all: true });
+        }
+    }
+
+    /// Whether the code for `expr` at `length` chooses among alternatives, outside of any lookaround.
+    fn class_set_expression_has_choices_at_length(&mut self, expr: &ClassSetExpression<'z>, length: usize) -> bool {
+        if self.is_out_of_stack() {
+            return false;
+        }
+        match expr {
+            ClassSetExpression::Union(operands) => {
+                let mut matching = None;
+                for operand in *operands {
+                    if !self.class_set_operand_has_length(operand, length) {
+                        continue;
+                    }
+                    if matching.is_some() {
+                        return true;
+                    }
+                    matching = Some(operand);
+                }
+                matching.is_some_and(|operand| self.class_set_operand_has_choices_at_length(operand, length))
+            }
+            // NB: Only the first operand consumes; the others are checked by lookarounds.
+            ClassSetExpression::Intersection(operands) | ClassSetExpression::Subtraction(operands) => operands
+                .first()
+                .is_some_and(|operand| self.class_set_operand_has_choices_at_length(operand, length)),
+        }
+    }
+
+    fn class_set_operand_has_choices_at_length(&mut self, operand: &ClassSetOperand<'z>, length: usize) -> bool {
+        match operand {
+            ClassSetOperand::NestedClass(cc) if !cc.negated => match &cc.body {
+                CharacterClassBody::Ranges(_) => false,
+                CharacterClassBody::UnicodeSet(expr) => self.class_set_expression_has_choices_at_length(expr, length),
+            },
+            ClassSetOperand::UnicodeProperty(up)
+                if length > 1
+                    && self.unicode_sets
+                    && !up.negated
+                    && libunicode_rust::character_types::is_string_property(up.name) =>
+            {
+                packed_strings(self.string_property_data(up.name))
+                    .filter(|string| string.len() == length)
+                    .nth(1)
+                    .is_some()
+            }
+            _ => false,
+        }
     }
 
     fn compile_class_set_expression_at_length(&mut self, expr: &ClassSetExpression<'z>, length: usize) {

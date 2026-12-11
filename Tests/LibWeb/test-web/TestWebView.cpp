@@ -11,6 +11,7 @@
 #include <LibCore/AnonymousBuffer.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ShareableBitmap.h>
+#include <LibWebView/AuthenticatorManager.h>
 #include <LibWebView/NotificationManager.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/RecordingNotificationBackend.h>
@@ -21,7 +22,7 @@ namespace TestWeb {
 NonnullOwnPtr<TestWebView> TestWebView::create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size)
 {
     auto view = adopt_own(*new TestWebView(move(theme), window_size));
-    view->initialize_tab(Web::HTML::VisibilityState::Visible);
+    MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
 
     return view;
 }
@@ -69,6 +70,13 @@ void TestWebView::reset_permissions()
     reset_permission_prompts_for_testing();
 }
 
+// A test's virtual authenticators live in the UI process, and would otherwise answer the ceremonies of the next test in
+// this view.
+void TestWebView::reset_virtual_authenticators()
+{
+    WebView::AuthenticatorManager::the().remove_virtual_authenticators_of_view(view_id());
+}
+
 // A test's notifications live in the UI process, keyed by a page id the next test in this view gets too, so they may
 // not reach the next test.
 void TestWebView::reset_notifications()
@@ -88,7 +96,8 @@ NonnullRefPtr<Core::Promise<RefPtr<Gfx::Bitmap const>>> TestWebView::take_screen
     VERIFY(!m_pending_screenshot);
 
     m_pending_screenshot = Core::Promise<RefPtr<Gfx::Bitmap const>>::construct();
-    page().async_take_document_screenshot();
+    // A scrolled test's screenshot starts at the viewport, as the screenshots its references were made from did.
+    page().async_take_document_screenshot(true);
 
     return *m_pending_screenshot;
 }

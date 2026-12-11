@@ -26,6 +26,7 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/Fetch/Response.h>
+#include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WorkerGlobalScope.h>
 #include <LibWeb/Layout/LayoutRustBridge.h>
@@ -58,12 +59,14 @@ FontComputer::FontComputer(HTML::EnvironmentSettingsObject& environment_settings
     : m_environment_settings_object(environment_settings_object)
     , m_font_cascade_memo(FontCascadeMemo::create())
 {
+    bump_environment_generation();
 }
 
 FontComputer::FontComputer(DOM::Document& document)
     : m_document(document)
     , m_font_cascade_memo(FontCascadeMemo::create())
 {
+    bump_environment_generation();
 }
 
 FontComputer::~FontComputer() = default;
@@ -133,7 +136,7 @@ void FontLoader::start_loading_next_source()
     if (m_has_completed)
         return;
 
-    if (m_fetch_controller && m_fetch_controller->state() == Fetch::Infrastructure::FetchController::State::Ongoing)
+    if (m_fetch_controller && m_fetch_controller->control_block().is_ongoing())
         return;
 
     while (true) {
@@ -540,7 +543,10 @@ void FontComputer::did_end_flown_style_drain()
 // m_environment_generation.
 void FontComputer::bump_environment_generation()
 {
-    ++m_environment_generation;
+    // NB: No two font computers ever share a generation, so a font that one of them chose never passes for a font of
+    //     another, for example after a canvas moves to another document.
+    static Atomic<u64> s_next_environment_generation { 1 };
+    m_environment_generation = s_next_environment_generation.fetch_add(1);
     m_font_face_snapshot = nullptr;
 }
 
@@ -666,6 +672,11 @@ void FontComputer::unregister_font_face(NonnullRefPtr<FontFaceState> face)
 
 void FontComputer::synchronize_font_face_order(Vector<NonnullRefPtr<FontFaceState>> const& font_source_order)
 {
+    begin_font_face_change_batch();
+    ScopeGuard finish_font_face_change_batch = [&] {
+        end_font_face_change_batch();
+    };
+
     for (auto& entry : m_font_faces) {
         if (entry.value.size() < 2)
             continue;
@@ -810,7 +821,7 @@ void FontComputer::load_fonts_from_sheet(StyleSheetState& sheet)
             // https://drafts.csswg.org/css-font-loading/#font-face-css-connection
             // A CSS @font-face rule automatically defines a corresponding FontFace object, which is automatically
             // placed in the document's font source when the rule is parsed. This FontFace object is CSS-connected.
-            auto font_face = FontFaceState::create_css_connected(HTML::relevant_realm(document()), rule.identity(), sheet);
+            auto font_face = FontFaceState::create_css_connected(document().relevant_settings_object(), rule.identity(), sheet);
             document().fonts()->add_css_connected_font(font_face);
         }
     });
@@ -835,9 +846,10 @@ void FontComputer::unload_fonts_from_sheet(StyleSheetState& sheet)
     });
 }
 
-Optional<FontComputer&> font_computer_for_font_source(JS::Object& global)
+Optional<FontComputer&> font_computer_for_font_source(HTML::EnvironmentSettingsObject& settings_object)
 {
-    if (auto* window = HTML::window_from_global_object(global))
+    auto& global = settings_object.global_object();
+    if (auto* window = Bindings::window_from_global_object(global))
         return window->associated_document().font_computer();
     if (auto* worker_global_scope = Bindings::worker_global_scope_from_global_object(global))
         return worker_global_scope->font_computer();

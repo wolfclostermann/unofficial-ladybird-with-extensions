@@ -155,6 +155,19 @@ def check_privileged_messages_need_a_gesture(session, has_internals):
     time.sleep(0.5)
     assert new_tab_page_url(session) == original, "script changed the new tab page without the user's input"
 
+    # Reading the passkeys can make the platform ask the user to open what keeps them, so script may not ask for it.
+    # NB: Only the refusal is checked: a click would let the platform show its prompt during the test.
+    session.run(
+        "window.passkeyAnswers = 0;"
+        "document.addEventListener('WebUIMessage', event => {"
+        "    if (event.detail.name === 'loadPasskeys') ++passkeyAnswers;"
+        "});"
+        "ladybird.sendMessage('loadPasskeys');"
+    )
+    time.sleep(0.5)
+    assert session.run("return window.passkeyAnswers") == 0, "script read the passkeys without the user's input"
+    print("PASS: script may not read the passkeys without the user's input")
+
     if has_internals:
         session.run("internals.grantTransientActivation(); ladybird.sendMessage('setNewTabPageURL', 'https://internals.example/')")
         time.sleep(0.5)

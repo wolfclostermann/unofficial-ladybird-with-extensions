@@ -39,7 +39,7 @@ STYLE_SHEET = "\n".join(
 ).encode()
 
 
-class TestPageServer(http.server.ThreadingHTTPServer):
+class TestPageServer(helpers["LocalHTTPServer"]):
     request_queue_size = socket.SOMAXCONN
 
 
@@ -124,7 +124,7 @@ def web_content_resident_bytes(root_pid):
     while pending:
         for pid, executable in children.get(pending.pop(), []):
             pending.append(pid)
-            if Path(executable).name == "WebContent":
+            if Path(executable).name == "ladybird-render":
                 largest = max(largest, resident_bytes(pid))
     return largest
 

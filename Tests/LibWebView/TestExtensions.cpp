@@ -331,6 +331,20 @@ TEST_CASE(web_accessible_files_are_matched_by_their_names_on_disk)
     EXPECT_EQ(read_file_of(extension, "/Hidden.txt"sv), "hidden"sv);
 }
 
+// A resource is a file. A folder's descriptor would let the renderer list it, even where a pattern lets pages read all.
+TEST_CASE(folders_are_not_resources)
+{
+    ExtensionDirectory directory;
+    auto extension = directory.extension(R"({ "manifest_version": 2, "web_accessible_resources": ["*"] })"sv);
+
+    for (auto path : { "/sub"sv, "/sub/"sv, "/sub/.."sv, "/"sv }) {
+        expect_refused(extension, path);
+        expect_refused(extension, path, WebView::ExtensionFileRequester::WebPage);
+    }
+    EXPECT(WebView::read_extension_resource(extension, resource("sub"sv)).is_error());
+    EXPECT_EQ(read_file_of(extension, "/sub/script.js"sv, WebView::ExtensionFileRequester::WebPage), "script"sv);
+}
+
 // The browser unpacks a package's files with one name each. Another name of one would be a hard link from elsewhere.
 TEST_CASE(files_of_packages_with_other_names_are_refused)
 {

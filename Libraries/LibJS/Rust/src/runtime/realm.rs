@@ -22,11 +22,12 @@ use crate::layout::execution_context::{ExecutionContext, ScriptOrModule};
 use crate::layout::function_object::FunctionObject;
 use crate::layout::object::Object;
 pub use crate::layout::realm::Realm;
+use crate::random::XorShift128PlusRNG;
 use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::global_object::{GlobalObject, set_default_global_bindings};
 use crate::runtime::intrinsics::Intrinsics;
 use crate::runtime::object::allocate_object;
-use crate::runtime::realm_watchpoints::WatchedCondition;
+use crate::runtime::realm_watchpoints::{DefaultArrayPrototypeChain, WatchedCondition};
 use crate::runtime::shape::Shape;
 
 /// The parts of a realm the interpreter does not read.
@@ -45,6 +46,8 @@ pub struct RealmStorage {
     /// Whether %Array.prototype% and %Object.prototype% have no @@isConcatSpreadable (see
     /// `runtime::realm_watchpoints`).
     pub(crate) array_prototypes_without_is_concat_spreadable: WatchedCondition,
+    /// Whether %Array.prototype% and %Object.prototype% have no indexed properties (see `runtime::realm_watchpoints`).
+    pub(crate) default_array_prototype_chain: DefaultArrayPrototypeChain,
     /// Whether ToPrimitive of a String object that inherits from %String.prototype% gives its [[StringData]] (see
     /// `runtime::realm_watchpoints`).
     pub(crate) string_objects_convert_to_their_string_data: WatchedCondition,
@@ -56,7 +59,7 @@ define_cell!(Realm, Other);
 
 // SAFETY: Visits every cell a realm holds.
 unsafe impl Trace for Realm {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.intrinsics.trace(visitor);
         self.global_object.trace(visitor);
         self.global_environment.trace(visitor);
@@ -70,6 +73,9 @@ unsafe impl Trace for Realm {
             .array_prototypes_without_is_concat_spreadable
             .trace(visitor);
         self.storage.string_objects_convert_to_their_string_data.trace(visitor);
+        self.storage.default_array_prototype_chain.trace(visitor);
+        // NB: JIT code reads the sets through these fields, so they are visited in place, where a collection that
+        //     moves the sets rewrites them.
         self.array_iterator_next_watchpoint_set.trace(visitor);
         self.array_iterator_return_watchpoint_set.trace(visitor);
     }
@@ -162,8 +168,21 @@ impl Realm {
             host_defined: ForeignCellSlot::empty(),
             array_iterator_next_watchpoint_set: Cell::new(None),
             array_iterator_return_watchpoint_set: Cell::new(None),
+            random_number_generator_state: Cell::new([0; 2]),
             storage,
         })
+    }
+
+    /// The steps of Math.random: the next number of the realm's generator, which is seeded the first time it is used.
+    /// Each realm has its own generator, so the numbers one realm draws tell nothing about those of another.
+    pub fn random_number(&self) -> f64 {
+        let mut generator = match self.random_number_generator_state.get() {
+            [0, 0] => XorShift128PlusRNG::new(),
+            state => XorShift128PlusRNG::from_state(state),
+        };
+        let number = generator.get();
+        self.random_number_generator_state.set(generator.state());
+        number
     }
 
     // 9.3.1 InitializeHostDefinedRealm ( ), https://tc39.es/ecma262/#sec-initializehostdefinedrealm
@@ -280,11 +299,6 @@ impl Realm {
 
     pub fn global_object(&self) -> Gc<Object> {
         self.global_object.get().expect("the realm has a global object")
-    }
-
-    pub fn set_global_object(&self, global: Gc<Object>) {
-        self.assert_not_empty();
-        self.global_object.set(Some(global));
     }
 
     pub fn global_environment(&self) -> Gc<GlobalEnvironment> {

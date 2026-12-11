@@ -6,13 +6,21 @@
 
 #include <LibGC/Heap.h>
 #include <LibJS/Runtime/Object.h>
+#include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
+#include <LibWeb/Bindings/CrossWorld.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 
 namespace Web::WebIDL {
 
 GC_DEFINE_ALLOCATOR(CallbackType);
+
+// NB: The Rust bindings read the callback object and the callback context of a callback at these offsets, see
+//     Bindings/Rust/src/bindings/callback.rs.
+static_assert(offsetof(CallbackType, callback) == 16);
+static_assert(offsetof(CallbackType, callback_context) == 20);
+static_assert(offsetof(CallbackType, callback_realm) == 24);
 
 CallbackType::CallbackType(JS::Object& callback, HTML::EnvironmentSettingsObject& callback_context, OperationReturnsPromise operation_returns_promise)
     : CallbackType(callback, callback_context, callback.shape().realm(), operation_returns_promise)
@@ -23,8 +31,8 @@ CallbackType::CallbackType(JS::Object& callback, HTML::EnvironmentSettingsObject
     : callback(callback)
     , callback_context(callback_context)
     , callback_realm(callback_realm)
-    , operation_returns_promise(operation_returns_promise)
 {
+    set_embedder_flags(to_underlying(operation_returns_promise));
 }
 
 CallbackType::CallbackType(JS::Object& callback, JS::Realm& callback_context, OperationReturnsPromise operation_returns_promise)
@@ -52,9 +60,13 @@ JS::Realm& CallbackType::associated_realm() const
 
 GC::Ref<CallbackType> create_callback_from_script(JS::VM& vm, JS::Object& callback, OperationReturnsPromise operation_returns_promise)
 {
+    // NB: Within one world, the values are made in the callback object's own realm, as the specification has it, such
+    //     as that of a frame whose function a page passes. Only a callback of another world than the script that passes
+    //     it gets them made in the realm of that script.
     auto* current_realm = vm.current_realm();
-    auto& callback_realm = current_realm ? *current_realm : callback.shape().realm();
-    return vm.heap().allocate<CallbackType>(callback, HTML::principal_realm_settings_object(HTML::incumbent_realm()), callback_realm, operation_returns_promise);
+    auto& object_realm = callback.shape().realm();
+    auto& callback_realm = current_realm && !Bindings::realms_share_values(object_realm, *current_realm) ? *current_realm : object_realm;
+    return vm.heap().allocate<CallbackType>(callback, HTML::incumbent_settings_object(), callback_realm, operation_returns_promise);
 }
 
 void CallbackType::visit_edges(Cell::Visitor& visitor)

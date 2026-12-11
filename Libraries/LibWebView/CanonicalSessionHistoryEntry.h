@@ -20,6 +20,7 @@
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/NavigationInitiator.h>
 
 namespace WebView {
 
@@ -29,12 +30,6 @@ class CanonicalSessionHistoryEntry;
 struct CanonicalNestedHistory {
     Web::HTML::CrossProcessId id;
     Vector<NonnullRefPtr<CanonicalSessionHistoryEntry>> entries;
-};
-
-struct PopulatedDocument {
-    NonnullRefPtr<CanonicalDocument> document;
-    // The origin of a document the hosting process creates for inline content in place of the response.
-    Optional<URL::Origin> inline_content_origin {};
 };
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#document-state-2
@@ -47,7 +42,6 @@ public:
     ~CanonicalDocumentState();
 
     Web::HTML::SessionHistoryDocumentStateDescriptor descriptor() const;
-    void save_the_state_of_the_populated_document();
 
     // NB: The identity the processes hosting the document state's documents give it.
     Web::HTML::CrossProcessId id;
@@ -58,7 +52,7 @@ public:
     // AD-HOC: The document populated for the document state becomes its document when its entry is activated. A reload
     //         populates the document state of the active session history entry, whose document stays the navigable's
     //         active document until then.
-    Optional<PopulatedDocument> populated_document;
+    RefPtr<CanonicalDocument> populated_document;
 
     Variant<Web::HTML::SerializedPolicyContainer, Web::HTML::DocumentStateClient> history_policy_container { Web::HTML::DocumentStateClient::Tag };
     Web::Fetch::Infrastructure::RequestReferrerType request_referrer { Web::Fetch::Infrastructure::RequestReferrer::Client };
@@ -75,13 +69,18 @@ public:
     Utf16String navigable_target_name;
     Vector<CanonicalNestedHistory> nested_histories;
 
-    // Saved root used when repopulating this document state.
-    // The renderer can report entry URLs, but cannot supply this root.
-    Optional<LocalFileRoot> local_file_root;
+    // Whether the UI process populated local file content for this document state.
+    bool held_local_file_content { false };
 
     // Whether the navigation that made the document state may make it a WebUI document, whose page talks to the browser.
     // Traversing to it again, or reloading it, keeps what that navigation could. No renderer can supply this either.
     bool may_display_web_ui { false };
+
+    // Who started the navigation that made the document state, which decides which files of an extension it may read.
+    // Traversing to it again, or reloading it, reads only what that navigation could, so that a page that framed a
+    // file it may not read does not get it by going back to the entry. Without one, as for a document state the
+    // browser restored, the traversal reads as session history does.
+    Optional<NavigationInitiator> extension_file_initiator;
 
 private:
     explicit CanonicalDocumentState(Web::HTML::CrossProcessId);
@@ -105,8 +104,6 @@ public:
     static ErrorOr<NonnullRefPtr<CanonicalSessionHistoryEntry>> create_from_descriptor(Web::HTML::SessionHistoryEntryDescriptor const&, DocumentStates&, UpdateDocumentState = UpdateDocumentState::No);
 
     ~CanonicalSessionHistoryEntry();
-
-    ErrorOr<void> update_from_descriptor(Web::HTML::SessionHistoryEntryDescriptor const&);
 
     Web::HTML::SessionHistoryEntryDescriptor descriptor() const;
     Web::HTML::SessionHistoryEntryIdentity identity() const { return { document_state->id, navigation_api_id }; }

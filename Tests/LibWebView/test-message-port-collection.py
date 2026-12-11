@@ -91,7 +91,7 @@ def web_content_pids(root_pid):
     while pending:
         for pid, executable in children.get(pending.pop(), []):
             pending.append(pid)
-            if Path(executable).name == "WebContent":
+            if Path(executable).name == "ladybird-render":
                 yield pid
 
 

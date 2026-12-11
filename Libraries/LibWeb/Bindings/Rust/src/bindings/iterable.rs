@@ -19,7 +19,7 @@ use libjs_rust::api::{
 use crate::bindings::CallContext;
 use crate::bindings::conversions::ToJs;
 use crate::bindings::interface::{
-    Interface, SecurityCheckType, define_operation, perform_a_security_check, this_object,
+    Interface, SecurityCheckType, check_receiver_world, define_operation, perform_a_security_check, this_object,
 };
 use crate::bindings::services::web_bindings_ensure_web_iterator_prototype;
 
@@ -34,7 +34,6 @@ pub(crate) enum IterationKind {
 /// A default iterator object, https://webidl.spec.whatwg.org/#dfn-default-iterator-object, which is the host data of
 /// a host object of the iterator class of its interface.
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct DefaultIterator<T: PairIterable> {
     target: T::Target,
     #[gc(untraced)]
@@ -150,6 +149,8 @@ pub(crate) fn iterator_next<T: DefaultIteratorClasses>(vm: &Vm) -> ThrowCompleti
         let name = format!("{}Iterator", T::NAME);
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::NotAnObjectOfType, &[&name]);
     };
+    // NB: An iterator of another world would give this world the values of that world's target.
+    check_receiver_world(vm, object)?;
     let realm = object.shape().realm();
 
     // 6. Let index be object's index.
@@ -319,9 +320,18 @@ pub(crate) fn for_each<T: DefaultIteratorClasses>(vm: &Vm) -> ThrowCompletionOr<
     let mut i = 0;
 
     // 8. While i < pairs's size:
-    while i < T::value_pairs_to_iterate_over(&idl_object).len() {
-        // 1. Let pair be pairs[i].
-        let (key, value) = T::value_pairs_to_iterate_over(&idl_object)[i].clone();
+    loop {
+        // NB: The pairs are read once per step, since some interfaces compute them on each read. The borrow ends
+        //     before the callback runs, as the callback may change them.
+        let (key, value) = {
+            let pairs = T::value_pairs_to_iterate_over(&idl_object);
+            if i >= pairs.len() {
+                break;
+            }
+
+            // 1. Let pair be pairs[i].
+            pairs[i].clone()
+        };
 
         // 2. Invoke idlCallback with « pair's value, pair's key, idlObject » and with thisArg as the callback this
         //    value.

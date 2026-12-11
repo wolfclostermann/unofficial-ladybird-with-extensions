@@ -7,6 +7,7 @@
 #include <AK/HashMap.h>
 #include <LibGC/Root.h>
 #include <LibJS/HostClassBuilder.h>
+#include <LibJS/Runtime/AbstractOperations.h>
 #include <LibJS/Runtime/Array.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/HostObject.h>
@@ -26,7 +27,13 @@
 
 // The wrapper of the object that a wrapper of an interface implemented in Rust wraps in the wrapper world of the realm,
 // or null if the object is no such wrapper. The Rust bindings generated for those interfaces define it.
-extern "C" JSObject* web_rust_bindings_rewrap(JSVM*, void* realm, JSObject* object);
+extern "C" JSObject* web_rust_bindings_rewrap(void* realm, JSObject* object);
+extern "C" void web_bindings_react_to_pending_promise_without_handling(void* promise, JSValue on_fulfilled, JSValue on_rejected);
+
+// StructuredSerializeForStorage in the current realm, and StructuredDeserialize of the bytes of its record in the realm,
+// which Libraries/LibWeb/Bindings/Rust/src/html/structured_serialize/exports.rs defines.
+extern "C" JSCompletion web_rust_structured_serialize_for_storage(JSValue, Web::HTML::StorageSerializationRecord*);
+extern "C" JSCompletion web_rust_structured_deserialize_for_storage(void* target_realm, ReadonlyBytes);
 
 namespace Web::Bindings {
 
@@ -138,8 +145,7 @@ private:
 
     JS::Value platform_object(JS::Object& object)
     {
-        auto& vm = m_target_realm.vm();
-        if (auto* wrapper = web_rust_bindings_rewrap(JS::HostABI::vm_to_abi(vm), &m_target_realm, JS::HostABI::object_to_abi(&object)))
+        if (auto* wrapper = web_rust_bindings_rewrap(&m_target_realm, JS::HostABI::object_to_abi(&object)))
             return JS::HostABI::object_from_abi(wrapper);
 
         auto* wrappable = wrappable_impl_from(&object);
@@ -150,7 +156,7 @@ private:
         if (auto* window = as_if<HTML::Window>(*wrappable))
             return window_proxy_for(window->browsing_context());
 
-        return wrap(m_target_world, m_target_realm, GC::Ref { *wrappable });
+        return &wrap(m_target_realm, *wrappable);
     }
 
     JS::Value derived_promise(JS::Promise& source_promise)
@@ -161,19 +167,34 @@ private:
         auto& realm = m_target_realm;
         auto capability = WebIDL::create_promise(realm);
         // NB: The source promise's own world reports it if nothing handles it. The promise that follows it is a view.
-        WebIDL::mark_promise_as_handled(capability);
+        WebIDL::mark_promise_as_handled(*capability);
 
         auto on_fulfilled_steps = GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(realm.heap(), GC::captures(realm, capability), [](JS::Realm& realm, GC::Ref<WebIDL::Promise>& capability, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
-            WebIDL::resolve_promise(realm, capability, value_for_world(realm, vm.argument(0)));
+            WebIDL::resolve_promise(*capability, value_for_world(realm, vm.argument(0)));
             return JS::js_undefined();
         });
         auto on_rejected_steps = GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(realm.heap(), GC::captures(realm, capability), [](JS::Realm& realm, GC::Ref<WebIDL::Promise>& capability, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
-            WebIDL::reject_promise(realm, capability, value_for_world(realm, vm.argument(0)));
+            TRY(JS::call(vm, *capability->reject(), JS::js_undefined(), value_for_world(realm, vm.argument(0))));
             return JS::js_undefined();
         });
 
-        // NB: PerformPromiseThen() reacts to the promise without reading its then(), which its world could replace.
-        source_promise.perform_then(JS::NativeFunction::create(realm, on_fulfilled_steps, 1), JS::NativeFunction::create(realm, on_rejected_steps, 1), nullptr);
+        // NB: The derived promise follows the source promise without reading its then(), which its world could replace,
+        //     and without handling it: reading the promise in another world must not change what script of its own
+        //     world observes, which still gets an unhandled rejection of it reported. A settled source promise is
+        //     followed at once, as a reaction to it would mark it as handled.
+        switch (source_promise.state()) {
+        case JS::Promise::State::Pending:
+            web_bindings_react_to_pending_promise_without_handling(&source_promise,
+                JS::HostABI::value_to_abi(JS::NativeFunction::create(realm, on_fulfilled_steps, 1)),
+                JS::HostABI::value_to_abi(JS::NativeFunction::create(realm, on_rejected_steps, 1)));
+            break;
+        case JS::Promise::State::Fulfilled:
+            WebIDL::resolve_promise(*capability, value_for_world(realm, source_promise.result()));
+            break;
+        case JS::Promise::State::Rejected:
+            MUST(JS::call(realm.vm(), *capability->reject(), JS::js_undefined(), value_for_world(realm, source_promise.result())));
+            break;
+        }
 
         auto& derived_promise = *capability->promise();
         m_target_world.set_derived_promise(source_promise, derived_promise);
@@ -220,20 +241,20 @@ private:
 
     // Any other object is structured cloned: serialized in its own realm, so that what runs is its own world's, and
     // deserialized into the target realm. What can't be cloned becomes null.
+    // NB: The clone is one for storage, which refuses a SharedArrayBuffer, a shared WebAssembly.Memory and a
+    //     WebAssembly.Module: a clone of one would share its memory or its compiled code with the other world.
     JS::Value structured_clone(JS::Object& object)
     {
-        auto& vm = m_target_realm.vm();
         auto& source_realm = object.shape().realm();
-        Optional<HTML::StorageSerializationRecord> record;
+        HTML::StorageSerializationRecord record;
         {
             HTML::TemporaryExecutionContext execution_context { source_realm };
-            auto serialized = HTML::structured_serialize_for_storage(vm, &object);
+            auto serialized = JS::HostABI::completion_from_abi<JS::Value>(web_rust_structured_serialize_for_storage(JS::HostABI::value_to_abi(JS::Value(&object)), &record));
             if (serialized.is_error())
                 return JS::js_null();
-            record = serialized.release_value();
         }
         HTML::TemporaryExecutionContext execution_context { m_target_realm };
-        auto deserialized = HTML::structured_deserialize(vm, *record, m_target_realm);
+        auto deserialized = JS::HostABI::completion_from_abi<JS::Value>(web_rust_structured_deserialize_for_storage(&m_target_realm, record.data.bytes()));
         if (deserialized.is_error())
             return JS::js_null();
         return deserialized.release_value();

@@ -5,8 +5,8 @@
  */
 
 use ak::{Utf16FlyString, Utf16String};
+use libgc_api::Trace;
 use libjs_abi::Builtin;
-use libjs_runtime_macros::Trace;
 
 use crate::bytecode::executable::StaticPropertyLookupCacheSite;
 use crate::gc::class::{GcCell, define_cell};
@@ -41,10 +41,9 @@ use crate::runtime::string_object::{STRING_OBJECT_METHODS, StringObject};
 use crate::runtime::value_conversions::MAX_ARRAY_LIKE_INDEX;
 use crate::unicode::intl as unicode_intl;
 use crate::unicode::{self, NormalizationForm, normalize};
-use crate::utf16::{
-    TrimMode, Utf16StringBuilder, Utf16View, decode_utf16_surrogate_pair, is_unicode_surrogate, is_utf16_low_surrogate,
-    to_well_formed,
-};
+use crate::utf16::{TrimMode, Utf16StringBuilder, Utf16View, to_well_formed};
+use ak::character_types::is_unicode_surrogate;
+use ak::unicode_utils::{decode_utf16_surrogate_pair, is_utf16_low_surrogate};
 
 /// The CodePoint record CodePointAt returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +162,7 @@ pub fn code_point_at(string: Utf16View<'_>, position: usize) -> CodePoint {
     let code_point = u32::from(first);
 
     // 5. If first is not a leading surrogate or trailing surrogate, then
-    if !is_unicode_surrogate(first) {
+    if !is_unicode_surrogate(code_point) {
         // a. Return the Record { [[CodePoint]]: cp, [[CodeUnitCount]]: 1, [[IsUnpairedSurrogate]]: false }.
         return CodePoint {
             is_unpaired_surrogate: false,
@@ -306,7 +305,12 @@ impl StringPrototype {
             1,
             Some(Builtin::StringPrototypeCharCodeAt),
         );
-        define(&names.codePointAt, raw_native!(StringPrototype::code_point_at), 1, None);
+        define(
+            &names.codePointAt,
+            raw_native!(StringPrototype::code_point_at),
+            1,
+            Some(Builtin::StringPrototypeCodePointAt),
+        );
         define(&names.concat, raw_native!(StringPrototype::concat), 1, None);
         define(&names.endsWith, ENDS_WITH_FUNCTION, 1, None);
         define(&names.includes, INCLUDES_FUNCTION, 1, None);
@@ -735,7 +739,7 @@ impl StringPrototype {
                 return Ok(Value::from_i32(0));
             }
             // NB: The views are taken again after making the collator, which may collect garbage.
-            let collator = realm.intrinsics().default_collator(vm);
+            let collator = realm.intrinsics().default_collator(vm)?;
             return Ok(Value::from_i32(compare_strings(
                 &collator,
                 string.utf16_string_view(),
@@ -769,7 +773,7 @@ impl StringPrototype {
             {
                 return Ok(Value::from_i32(result));
             }
-            realm.intrinsics().default_collator(vm)
+            realm.intrinsics().default_collator(vm)?
         } else {
             construct(
                 vm,

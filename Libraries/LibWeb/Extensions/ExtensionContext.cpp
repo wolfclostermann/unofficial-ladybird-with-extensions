@@ -20,8 +20,7 @@
 #include <LibJS/Runtime/PrimitiveString.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
-#include <LibJS/ScriptCompilation.h>
-#include <LibJS/SourceCode.h>
+#include <LibJS/Script.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Extensions/ContentScripts.h>
@@ -595,6 +594,15 @@ struct PendingCall {
     GC::Root<JS::Realm> realm;
 };
 
+// The extension APIs reject with an Error of the calling world's realm, as Chromium's do, so that the runtime and the
+// extension's own code can read its message. WebIDL's helpers reject only with DOMExceptions, simple exceptions and
+// strings, so this calls the promise's reject function as https://webidl.spec.whatwg.org/#reject does.
+static void reject_with_error(JS::Realm& realm, WebIDL::Promise const& promise, Utf16String message)
+{
+    auto error = JS::Error::create(realm, move(message));
+    MUST(JS::call(realm.vm(), *promise.reject(), JS::js_undefined(), error));
+}
+
 static HashMap<u64, PendingCall>& pending_calls()
 {
     static auto& calls = *new HashMap<u64, PendingCall>;
@@ -685,11 +693,11 @@ static void install_import_scripts(JS::Realm& realm, String const& extension_id)
             }
 
             for (auto const& url_record : url_records) {
-                auto classic_script = TRY(WebIDL::throw_dom_exception_if_needed(vm, *vm.current_realm(), [&] {
+                auto classic_script = TRY(WebIDL::throw_dom_exception_if_needed(*vm.current_realm(), [&] {
                     return HTML::fetch_a_classic_worker_imported_script(url_record, settings_object);
                 }));
                 // Rethrows what the script threw, as importScripts() does.
-                auto completion = classic_script->run(HTML::ClassicScript::RethrowErrors::Yes);
+                auto completion = classic_script->run_rethrowing_errors();
                 if (completion.is_error())
                     return completion.release_error();
             }
@@ -710,9 +718,7 @@ GC::Ref<ExtensionContext> ExtensionContext::create(DOM::Document& document, JS::
     auto& settings = document.relevant_settings_object();
     auto source = runtime_source_for(extension, type, type == Type::ExtensionPage && is_background_page(document, extension));
     auto filename = MUST(String::formatted("chrome-extension://{}/_runtime.js", extension.id));
-    auto source_code = JS::SourceCode::create(Utf16String::from_utf8(filename), source);
-    auto parsed = JS::ParsedProgram::parse(move(source), JS::ProgramType::Script, 1);
-    auto script = JS::create_script(move(parsed), move(source_code), realm, filename, nullptr);
+    auto script = JS::Script::parse(source.utf16_view(), realm, filename);
     VERIFY(!script.is_error());
 
     // The native function sends a call to the UI process, and returns a promise that its result settles.
@@ -726,7 +732,7 @@ GC::Ref<ExtensionContext> ExtensionContext::create(DOM::Document& document, JS::
 
             auto document = weak_document.ptr();
             if (!document || !document->navigable()) {
-                WebIDL::reject_promise(realm, promise, JS::Error::create(realm, "The document of this context has gone away"_utf16));
+                reject_with_error(realm, promise, "The document of this context has gone away"_utf16);
                 return promise->promise();
             }
 
@@ -823,7 +829,7 @@ GC::Ref<WebIDL::Promise> call_api_for_testing(DOM::Document& document, JS::Realm
 {
     auto promise = WebIDL::create_promise(realm);
     if (!document.navigable()) {
-        WebIDL::reject_promise(realm, promise, JS::Error::create(realm, "The document has no navigable"_utf16));
+        reject_with_error(realm, promise, "The document has no navigable"_utf16);
         return promise;
     }
 
@@ -868,16 +874,16 @@ void complete_api_call(u64 call_id, bool is_error, String const& payload)
         return;
 
     auto& realm = *call->realm;
-    HTML::queue_global_task(HTML::Task::Source::DOMManipulation, realm.global_object(), GC::create_function<void()>(realm.heap(), GC::captures(call->realm, call->promise, is_error, payload), [](auto& realm, auto& promise, auto& is_error, auto& payload) {
+    HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(realm.global_object()), GC::create_function<void()>(realm.heap(), GC::captures(call->realm, call->promise, is_error, payload), [](auto& realm, auto& promise, auto& is_error, auto& payload) {
         // A content script's world goes away with its document. The window may outlive it, as an initial about:blank
         // document's window does for the document that replaces it, so the task runs, but nothing may run in the world.
         if (Bindings::host_defined_wrapper_world(*realm).is_detached())
             return;
         HTML::TemporaryExecutionContext execution_context { *realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
         if (is_error)
-            WebIDL::reject_promise(*realm, *promise, JS::Error::create(*realm, Utf16String::from_utf8(payload)));
+            reject_with_error(*realm, *promise, Utf16String::from_utf8(payload));
         else
-            WebIDL::resolve_promise(*realm, *promise, JS::PrimitiveString::create(realm->vm(), Utf16String::from_utf8(payload)));
+            WebIDL::resolve_promise(*promise, Utf16String::from_utf8(payload));
     }));
 }
 
@@ -953,7 +959,7 @@ void dispatch_event(Page& page, String const& extension_id, String const& target
     for (size_t i = 0; i < contexts.size(); ++i) {
         auto& context = contexts[i];
         auto context_frame_id = frame_ids[i];
-        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, context->realm().global_object(), GC::create_function<void()>(context->heap(), GC::captures(context, state, event, arguments_json, context_frame_id), [](auto& context, auto& state, auto& event, auto& arguments_json, auto& context_frame_id) {
+        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(context->realm().global_object()), GC::create_function<void()>(context->heap(), GC::captures(context, state, event, arguments_json, context_frame_id), [](auto& context, auto& state, auto& event, auto& arguments_json, auto& context_frame_id) {
             context->dispatch_event(event, arguments_json, [state, context_frame_id](Optional<String> response) {
                 --state->remaining;
                 if (!state->on_complete)

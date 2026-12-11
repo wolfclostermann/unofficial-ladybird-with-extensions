@@ -8,7 +8,6 @@
 
 use core::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use ak::{ScopeGuard, Utf16FlyString, Utf16String};
 use indexmap::IndexSet;
@@ -73,7 +72,7 @@ use crate::runtime::value_conversions::MAX_ARRAY_LIKE_INDEX;
 use crate::script::LexicalBinding;
 use crate::source_code::SourceCode;
 use crate::utf16::{Utf16Display, Utf16StringBuilder, Utf16View, to_utf16_fly_string};
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 /// The Object a function object starts with.
 pub fn function_object_as_object(function: Gc<FunctionObject>) -> Gc<Object> {
@@ -114,11 +113,6 @@ pub fn require_object_coercible(vm: &Vm, value: Value) -> ThrowCompletionOr<Valu
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::NotObjectCoercible, &[&value]);
     }
     Ok(value)
-}
-
-// 7.2.3 IsCallable ( argument ), https://tc39.es/ecma262/#sec-iscallable
-pub fn is_callable(argument: Value) -> bool {
-    argument.is_function()
 }
 
 // 7.2.4 IsConstructor ( argument ), https://tc39.es/ecma262/#sec-isconstructor
@@ -1836,7 +1830,7 @@ fn set_arguments_as_indexed_elements(object: &Object, arguments: &[Cell<Value>])
 pub fn create_mapped_arguments_object(
     vm: &Vm,
     function: Gc<FunctionObject>,
-    mapped_names: Rc<[Utf16FlyString]>,
+    shared_data: Gc<SharedFunctionInstanceData>,
     arguments: &[Cell<Value>],
     environment: Gc<Environment>,
 ) -> Gc<Object> {
@@ -1854,7 +1848,7 @@ pub fn create_mapped_arguments_object(
     // 7. Set obj.[[Set]] as specified in 10.4.4.4.
     // 8. Set obj.[[Delete]] as specified in 10.4.4.5.
     // 9. Set obj.[[Prototype]] to %Object.prototype%.
-    let object = ArgumentsObject::create(vm, realm, environment, mapped_names.is_empty());
+    let object = ArgumentsObject::create(vm, realm, environment, shared_data.mapped_argument_names().is_empty());
 
     // 10. Let map be OrdinaryObjectCreate(null).
     // 11. Set obj.[[ParameterMap]] to map.
@@ -1893,8 +1887,8 @@ pub fn create_mapped_arguments_object(
     //     c. Set index to index - 1.
     // OPTIMIZATION: Share the precomputed names and limit mapping to indices below the argument count. The arguments
     //               object's internal methods implement the binding access without creating getters and setters.
-    let mapped_count = mapped_names.len().min(arguments.len());
-    object.set_parameter_map(mapped_names, mapped_count);
+    let mapped_count = shared_data.mapped_argument_names().len().min(arguments.len());
+    object.set_parameter_map(shared_data, mapped_count);
 
     // 20. Perform ! DefinePropertyOrThrow(obj, %Symbol.iterator%, PropertyDescriptor { [[Value]]: %Array.prototype.values%, [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
     let array_prototype_values = realm.array_prototype_values_function();

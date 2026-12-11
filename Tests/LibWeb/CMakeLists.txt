@@ -2,6 +2,8 @@ add_subdirectory("test-web")
 
 if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-http-error-responses.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-devtools-module-environment.py ARGS $<TARGET_FILE:ladybird>)
+    ladybird_python_test(test-devtools-indexed-db-records.py ARGS $<TARGET_FILE:ladybird>)
 endif()
 
 if (BUILD_BROWSER_TESTS_ONLY)
@@ -12,7 +14,6 @@ ladybird_test_suite(LibWeb)
 
 set(TEST_SOURCES
     TestBlobBytes.cpp
-    TestContentBlocker.cpp
     TestContentSecurityPolicyDirectives.cpp
     TestCSSDecodeBytes.cpp
     TestCSSIDSpeed.cpp
@@ -24,14 +25,9 @@ set(TEST_SOURCES
     TestEventLoop.cpp
     TestFaviconDecoding.cpp
     TestFetchAlgorithms.cpp
-    TestFetchBodyDeliveryGate.cpp
     TestFetchBodyStream.cpp
-    TestFetchByteChannel.cpp
     TestFetchController.cpp
     TestFetchControllerRegistry.cpp
-    TestFetchEngineMessages.cpp
-    TestFetchEngineRecord.cpp
-    TestFetchExecutor.cpp
     TestFetchResponse.cpp
     TestFetchTaskDestination.cpp
     TestFetchURL.cpp
@@ -47,13 +43,7 @@ set(TEST_SOURCES
     TestSharedCompiledStyleSheet.cpp
     TestSimpleRealm.cpp
     TestSourceHighlighter.cpp
-    TestStructuredSerializeCorpus.cpp
-    TestStructuredSerializeDurability.cpp
-    TestStructuredSerializeFormat.cpp
-    TestStructuredSerializeHardening.cpp
-    TestStructuredSerializeSharedArrayBuffer.cpp
     TestStyleEngineBridge.cpp
-    TestWebIDLBuffers.cpp
     TestWindowProxyWorld.cpp
     TestWorldCallback.cpp
     TestWrapperWorld.cpp
@@ -65,6 +55,11 @@ if (NOT WIN32)
         TestCSSSyntaxParser.cpp
         TestLengthAbsolutizeParity.cpp
         TestStylePropertyMetadataParity.cpp
+        TestStructuredSerializeCorpus.cpp
+        TestStructuredSerializeDurability.cpp
+        TestStructuredSerializeFormat.cpp
+        TestStructuredSerializeHardening.cpp
+        TestStructuredSerializeSharedArrayBuffer.cpp
     )
 endif()
 

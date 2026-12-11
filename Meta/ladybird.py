@@ -41,7 +41,7 @@ def macos_bundle_dir(build_dir: Path) -> Path:
 def executable_name(host_system: HostSystem, target: str) -> str:
     if target in ("Ladybird", "ladybird"):
         return MACOS_APP_NAME if host_system == HostSystem.macOS else EXECUTABLE_NAME
-    return target
+    return HELPER_EXECUTABLE_NAMES.get(target, target)
 
 
 def main():
@@ -177,10 +177,14 @@ def main():
         sys.exit(1)
 
     if "target" in args:
-        if platform.host_system != HostSystem.Windows and args.target == "ladybird":
-            args.target = "Ladybird"
+        if args.target == "Ladybird":
+            args.target = "ladybird"
+        # Accept an executable's name in place of its target name.
+        targets_by_executable_name = {name: target for target, name in HELPER_EXECUTABLE_NAMES.items()}
+        targets_by_executable_name.update({MACOS_APP_NAME: "ladybird", EXECUTABLE_NAME: "ladybird"})
+        args.target = targets_by_executable_name.get(args.target, args.target)
         if not args.target and args.command not in ("build", "rebuild"):
-            args.target = "ladybird" if platform.host_system == HostSystem.Windows else "Ladybird"
+            args.target = "ladybird"
 
     if args.command == "build":
         build_dir = configure_main(platform, args.preset, args.cc, args.cxx, args.jobs)
@@ -238,7 +242,7 @@ def main():
     elif args.command == "addr2line":
         build_dir = configure_main(platform, args.preset, args.cc, args.cxx, args.jobs)
         build_main(build_dir, args.jobs, args.target)
-        addr2line_main(build_dir, args.target, args.program, args.addresses)
+        addr2line_main(platform.host_system, build_dir, args.target, args.program, args.addresses)
 
 
 def configure_main(platform: Platform, preset: str, cc: str, cxx: str, jobs: Optional[str]) -> Path:
@@ -471,23 +475,41 @@ def test_main(build_dir: Path, preset: str, jobs: Optional[str], pattern: Option
     run_command(test_args, exit_on_failure=True)
 
 
-def run_main(host_system: HostSystem, build_dir: Path, target: str, args: list[str]):
-    run_args = []
+# The executables of these targets have other names, which share a prefix so that tools like pgrep find all of them.
+HELPER_EXECUTABLE_NAMES = {
+    "AudioServer": "ladybird-audio",
+    "CameraServer": "ladybird-camera",
+    "Compositor": "ladybird-gpu",
+    "Hub": "ladybird-hub",
+    "ImageDecoder": "ladybird-image",
+    "MediaServer": "ladybird-media",
+    "ProcessReaper": "ladybird-reaper",
+    "RequestServer": "ladybird-net",
+    "SystemProbe": "ladybird-probe",
+    "VideoDecoderServer": "ladybird-video",
+    "WebContent": "ladybird-render",
+    "WebDriver": "ladybird-driver",
+    "WebRTCClient": "ladybird-webrtc",
+}
 
-    if host_system == HostSystem.macOS and target in (
-        "ImageDecoder",
-        "Ladybird",
-        "RequestServer",
-        "WebContent",
-        "WebDriver",
-    ):
-        run_args.append(
-            str(macos_bundle_dir(build_dir).joinpath("Contents", "MacOS", executable_name(host_system, target)))
-        )
-    else:
-        run_args.append(str(build_dir.joinpath("bin", executable_name(host_system, target))))
+
+def executable_path(host_system: HostSystem, build_dir: Path, target: str) -> Path:
+    name = executable_name(host_system, target)
+    if host_system == HostSystem.macOS and (target == "ladybird" or target in HELPER_EXECUTABLE_NAMES):
+        return macos_bundle_dir(build_dir).joinpath("Contents", "MacOS", name)
+    # Elsewhere, the helpers are built into libexec, except on Windows, where everything is next to the browser.
+    if host_system != HostSystem.Windows and target in HELPER_EXECUTABLE_NAMES and target != "WebDriver":
+        return build_dir.joinpath("libexec", name)
+    return build_dir.joinpath("bin", name)
+
+
+def run_main(host_system: HostSystem, build_dir: Path, target: str, args: list[str]):
+    run_args = [str(executable_path(host_system, build_dir, target))]
 
     run_args.extend(args)
+
+    if host_system == HostSystem.Windows:
+        os.environ["LADYBIRD_ATTACH_CONSOLE"] = "1"
 
     try:
         run_command(run_args, exit_on_failure=True)
@@ -506,12 +528,12 @@ def debug_main(host_system: HostSystem, build_dir: Path, target: str, debugger: 
     for cmd in debugger_commands:
         gdb_args.extend(["-ex" if debugger == "gdb" else "-o", cmd])
 
-    if target == "Ladybird" and host_system == HostSystem.macOS:
+    if target == "ladybird" and host_system == HostSystem.macOS:
         gdb_args.append(str(macos_bundle_dir(build_dir)))
     elif host_system == HostSystem.Windows:
         gdb_args.append(str(build_dir.joinpath("bin", executable_name(host_system, target) + ".exe")))
     else:
-        gdb_args.append(str(build_dir.joinpath("bin", executable_name(host_system, target))))
+        gdb_args.append(str(executable_path(host_system, build_dir, target)))
 
     run_command(gdb_args, exit_on_failure=True)
 
@@ -523,10 +545,10 @@ def profile_main(host_system: HostSystem, build_dir: Path, target: str, args: li
 
     valgrind_args = ["valgrind", "--tool=callgrind", "--instr-atstart=yes"]
 
-    if target == "Ladybird" and host_system == HostSystem.macOS:
+    if target == "ladybird" and host_system == HostSystem.macOS:
         valgrind_args.append(str(macos_bundle_dir(build_dir)))
     else:
-        valgrind_args.append(str(build_dir.joinpath("bin", executable_name(host_system, target))))
+        valgrind_args.append(str(executable_path(host_system, build_dir, target)))
 
     valgrind_args.extend(args)
 
@@ -541,16 +563,18 @@ def clean_main(platform: Platform, preset: str):
     user_vars_cmake_module.unlink(missing_ok=True)
 
 
-def addr2line_main(build_dir, target: str, program: str, addresses: list[str]):
+def addr2line_main(host_system: HostSystem, build_dir, target: str, program: str, addresses: list[str]):
     if not shutil.which(program):
         print(f"Please install {program}!", file=sys.stderr)
         sys.exit(1)
 
+    name = executable_name(host_system, target)
     binary_file_path = None
     for root, _, files in os.walk(build_dir):
-        if target in files:
-            candidate = Path(root) / target
-            if os.access(candidate, os.X_OK):
+        if name in files:
+            candidate = Path(root) / name
+            # Links may point at an installed build, whose addresses differ from this build's.
+            if not candidate.is_symlink() and os.access(candidate, os.X_OK):
                 binary_file_path = str(candidate)
 
     if not binary_file_path:

@@ -265,8 +265,8 @@ def resign(app: Path, build_directory: Path) -> list[str]:
         if executable == main_executable:
             continue
         command = ["codesign", "--sign", "-", "--force"]
-        entitlements = build_directory / "Services" / executable.name / f"{executable.name}.entitlements"
-        if entitlements.is_file():
+        entitlements = next((build_directory / "Services").glob(f"*/{executable.name}.entitlements"), None)
+        if entitlements is not None:
             command += ["--options", "runtime", "--entitlements", str(entitlements)]
         subprocess.run([*command, str(executable)], check=True, capture_output=True)
         resigned.append(executable.name)
@@ -305,11 +305,23 @@ def main() -> int:
     parser.add_argument(
         "--install-dir", required=True, type=Path, help="the prefix `cmake --install --strip` installed into"
     )
-    parser.add_argument("--output", required=True, type=Path, help="the .tar.gz to write, holding Unofficial Ladybird with Extensions.app")
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="the .tar.gz to write, holding Unofficial Ladybird with Extensions.app",
+    )
     args = parser.parse_args()
 
     app = args.install_dir / "bundle" / "Unofficial Ladybird with Extensions.app"
-    built_app_binary = args.build_dir / "bin" / "Unofficial Ladybird with Extensions.app" / "Contents" / "MacOS" / "Unofficial Ladybird with Extensions"
+    built_app_binary = (
+        args.build_dir
+        / "bin"
+        / "Unofficial Ladybird with Extensions.app"
+        / "Contents"
+        / "MacOS"
+        / "Unofficial Ladybird with Extensions"
+    )
     if not (app / "Contents" / "MacOS" / "Unofficial Ladybird with Extensions").is_file():
         sys.exit(f"error: no installed app bundle at {app}")
     if not built_app_binary.is_file():
