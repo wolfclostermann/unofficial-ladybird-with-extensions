@@ -204,6 +204,15 @@ trip to the background page for every request, and Chrome no longer supports Man
         (1 run in 8 to 1 in 4, with and without hiding `customElements` from isolated worlds);
   - [ ] route WebDriver's key actions through the UI process, as its mouse actions are, so that they count as the
         user's input for opening link tabs.
+- [ ] Before the next release, close two gaps found in the 2026.50.1 sync:
+  - [ ] **Restored sessions:** a session history entry restored from a UI snapshot (reopen closed tab, duplicate tab,
+        restored windows, via `SessionHistory.cpp` `restore_from_ui_snapshot`) has no `extension_file_initiator`, so
+        `CanonicalTraversable.cpp` falls back to `NavigationInitiator::Traversal {}` and `extension_file_requester_for`
+        in `FetchController.cpp` treats it as `ExtensionPage`, giving back/forward full access to the extension's files.
+        Save the initiator in the snapshot, or treat a missing one as a web page (web-accessible resources only).
+  - [ ] **Clipboard permission:** the pages of loaded extensions read the whole clipboard without a prompt
+        (`did_request_clipboard_entries` in `WebContentPage.cpp` checks only `is_origin_of_loaded_extension`). Require
+        the `clipboardRead` permission in the manifest, as Chromium does, and fall back to the paste prompt otherwise.
 - [x] Do the checks in `EXTENSIONS_STATUS.md` section 4.5 with a person at the Qt UI (install and permission prompts,
       toolbar button, ⌘⇧L, context menu, inline menu, how Qt draws isolated and informative text). Done 2026-12-02.
 - [ ] Make the install prompt's Install button wait longer than 1 s (`install_button_delay_in_milliseconds` in
