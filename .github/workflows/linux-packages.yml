@@ -132,20 +132,6 @@ jobs:
           cpack -G "${{ matrix.packages }}" -B packages \
             -D CPACK_COMPONENTS_ALL="ladybird_Runtime;ladybird_SystemIntegration;ladybird_SystemSymbols"
 
-      # Ubuntu 24.04 and 26.04 name their Debian packages alike, so put the system in the file names to keep them apart
-      # in the release.
-      - name: Name the Debian packages after the system
-        if: ${{ matrix.packages == 'DEB' }}
-        working-directory: ${{ github.workspace }}/Build/packages
-        env:
-          SLUG: ${{ matrix.slug }}
-        shell: bash
-        run: |
-          for package in *.deb; do
-            mv "$package" "${package%_*}+${SLUG}_${package##*_}"
-          done
-          ls -l
-
       # The AppImage is built on Ubuntu 24.04, the oldest system that Ladybird builds for, so that it runs on systems with
       # the same glibc or newer.
       - name: Package the AppImage
