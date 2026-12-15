@@ -1,0 +1,336 @@
+name: Linux Packages
+
+# Builds the Distribution preset for Linux on GitHub-hosted runners and packages it as Build Release does, for forks
+# that lack the runners and the release tooling that Build Release uses: a Debian package for Ubuntu 24.04 and 26.04, an
+# RPM for Fedora 44, an AppImage and a Flatpak bundle, each for x86_64 and arm64. Run it by hand with the tag or commit
+# to build, and name a release to attach the packages to it.
+
+run-name: Linux Packages ${{ inputs.version }} from ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or full commit hash to build, such as withex-2026.50.1-alpha'
+        required: true
+        default: 'master'
+        type: string
+      version:
+        description: 'Version to name the packages with, such as 2026.50.1'
+        required: true
+        type: string
+      release:
+        description: 'Tag of an existing release to attach the packages to (optional)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  Linux:
+    # LadybirdBrowser/ladybird packages its releases with Build Release instead.
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    name: ${{ matrix.system }}, ${{ matrix.arch }}, Distribution, Clang
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+
+    # The runner images come with some 30 GB of SDKs that the build doesn't use, and a cold build with vcpkg needs more
+    # room than is left. Mounting them into the container lets the first step delete them on the host.
+    container:
+      image: ${{ matrix.image }}
+      options: --ulimit core=1
+      volumes:
+        - /usr/share/dotnet:/host/dotnet
+        - /usr/local/lib/android:/host/android
+        - /usr/local/.ghcup:/host/ghcup
+        - /opt/ghc:/host/ghc
+        - /usr/share/swift:/host/swift
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: 'Ubuntu 24.04'
+            slug: 'ubuntu24.04'
+            arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            image: 'docker.io/library/ubuntu:24.04'
+            packages: 'DEB'
+            appimage: true
+
+          - system: 'Ubuntu 24.04'
+            slug: 'ubuntu24.04'
+            arch: 'arm64'
+            runner: 'ubuntu-24.04-arm'
+            image: 'docker.io/library/ubuntu:24.04'
+            packages: 'DEB'
+            appimage: true
+
+          - system: 'Ubuntu 26.04'
+            slug: 'ubuntu26.04'
+            arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            image: 'ghcr.io/ladybirdbrowser/ladybird-ci:2026.12.01'
+            prebuilt_dependencies: true
+            packages: 'DEB'
+
+          - system: 'Ubuntu 26.04'
+            slug: 'ubuntu26.04'
+            arch: 'arm64'
+            runner: 'ubuntu-24.04-arm'
+            image: 'ghcr.io/ladybirdbrowser/ladybird-ci:2026.12.01'
+            prebuilt_dependencies: true
+            packages: 'DEB'
+
+          - system: 'Fedora 44'
+            slug: 'fedora44'
+            arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            image: 'docker.io/library/fedora:44'
+            packages: 'RPM'
+
+          - system: 'Fedora 44'
+            slug: 'fedora44'
+            arch: 'arm64'
+            runner: 'ubuntu-24.04-arm'
+            image: 'docker.io/library/fedora:44'
+            packages: 'RPM'
+
+    steps:
+      - name: Free up disk space on the host
+        run: |
+          rm -rf /host/dotnet/* /host/android/* /host/ghcup/* /host/ghc/* /host/swift/*
+          df -h /__w
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install the build dependencies
+        if: ${{ !matrix.prebuilt_dependencies }}
+        run: ./Meta/Docker/ci/install-build-dependencies.sh
+
+      - name: Build
+        uses: ./.github/actions/build
+        with:
+          os: 'Linux'
+          arch: ${{ matrix.arch }}
+          toolchain: 'Clang'
+          build_preset: 'Distribution'
+          version: ${{ inputs.version }}
+          use_caches: false
+
+      - name: Package for ${{ matrix.system }}
+        working-directory: ${{ github.workspace }}/Build
+        run: |
+          cpack -G "${{ matrix.packages }}" -B packages \
+            -D CPACK_COMPONENTS_ALL="ladybird_Runtime;ladybird_SystemIntegration;ladybird_SystemSymbols"
+
+      # Ubuntu 24.04 and 26.04 name their Debian packages alike, so put the system in the file names to keep them apart
+      # in the release.
+      - name: Name the Debian packages after the system
+        if: ${{ matrix.packages == 'DEB' }}
+        working-directory: ${{ github.workspace }}/Build/packages
+        env:
+          SLUG: ${{ matrix.slug }}
+        shell: bash
+        run: |
+          for package in *.deb; do
+            mv "$package" "${package%_*}+${SLUG}_${package##*_}"
+          done
+          ls -l
+
+      # The AppImage is built on Ubuntu 24.04, the oldest system that Ladybird builds for, so that it runs on systems with
+      # the same glibc or newer.
+      - name: Package the AppImage
+        if: ${{ matrix.appimage }}
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: ./Meta/package-appimage.sh Build "$RELEASE_VERSION" "$ARCH" Build/packages
+
+      - name: Package the source code of the LGPL libraries
+        working-directory: ${{ github.workspace }}/Build
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          SYSTEM: ${{ matrix.system }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cmake --build . --target third_party_sources
+          mkdir -p packages
+          mv third-party-sources.tar "packages/unofficial-ladybird-with-extensions-${RELEASE_VERSION}-${SYSTEM// /-}-${ARCH}-third-party-sources.tar"
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages-${{ matrix.slug }}-${{ matrix.arch }}
+          path: |
+            Build/packages/unofficial-ladybird-with-extensions_*.deb
+            Build/packages/unofficial-ladybird-with-extensions-*.rpm
+            !Build/packages/unofficial-ladybird-with-extensions-debuginfo-*.rpm
+            Build/packages/unofficial-ladybird-with-extensions-*.AppImage
+            Build/packages/unofficial-ladybird-with-extensions-*.AppImage.zsync
+          if-no-files-found: error
+
+      - name: Upload the debug symbols
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: debug-symbols-${{ matrix.slug }}-${{ matrix.arch }}
+          path: |
+            Build/packages/unofficial-ladybird-with-extensions-dbgsym_*.deb
+            Build/packages/unofficial-ladybird-with-extensions-debuginfo-*.rpm
+          if-no-files-found: error
+
+      - name: Upload the source code of the LGPL libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: Build/packages/unofficial-ladybird-with-extensions-*-third-party-sources.tar
+          archive: false
+          if-no-files-found: error
+
+  Flatpak:
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    name: Flatpak, ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+          - arch: 'aarch64'
+            runner: 'ubuntu-24.04-arm'
+
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      options: --privileged
+      volumes:
+        - /usr/share/dotnet:/host/dotnet
+        - /usr/local/lib/android:/host/android
+        - /usr/local/.ghcup:/host/ghcup
+        - /opt/ghc:/host/ghc
+        - /usr/share/swift:/host/swift
+
+    env:
+      BUNDLE: unofficial-ladybird-with-extensions-${{ inputs.version }}-Linux-${{ matrix.arch }}.flatpak
+      DEBUG_BUNDLE: unofficial-ladybird-with-extensions-${{ inputs.version }}-Linux-${{ matrix.arch }}-debug.flatpak
+      THIRD_PARTY_SOURCES: unofficial-ladybird-with-extensions-${{ inputs.version }}-Flatpak-${{ matrix.arch }}-third-party-sources.tar
+      MANIFEST: Meta/CMake/flatpak/io.github.wolfclostermann.UnofficialLadybirdWithExtensions.json
+
+    steps:
+      - name: Free up disk space on the host
+        run: |
+          rm -rf /host/dotnet/* /host/android/* /host/ghcup/* /host/ghc/* /host/swift/*
+          df -h /__w
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      # See Build Release: the image's Flatpak installation sits in a read-only layer that an SDK update can't rename.
+      - name: Make the baked-in Flatpak installation writable
+        run: |
+          cp -a /var/lib/flatpak /var/lib/flatpak.rw
+          rm -rf /var/lib/flatpak
+          mv /var/lib/flatpak.rw /var/lib/flatpak
+
+      - name: Set the version in the manifest
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'SCRIPT'
+          import json
+          import os
+
+          path = os.environ["MANIFEST"]
+          with open(path) as file:
+              manifest = json.load(file)
+          ladybird = next(module for module in manifest["modules"] if module["name"] == "Ladybird")
+          ladybird["config-opts"].append(f"-DLADYBIRD_VERSION={os.environ['RELEASE_VERSION']}")
+          with open(path, "w") as file:
+              json.dump(manifest, file, indent=4)
+          SCRIPT
+
+      - name: Build
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6.8
+        with:
+          bundle: ${{ env.BUNDLE }}
+          build-debug-bundle: true
+          manifest-path: ${{ env.MANIFEST }}
+          arch: ${{ matrix.arch }}
+          cache: false
+          upload-artifact: false
+
+      - name: Package the source code of the LGPL libraries
+        run: |
+          python3 Meta/generate-licenses.py --flatpak-manifest "$MANIFEST" --third-party-sources "$THIRD_PARTY_SOURCES"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages-flatpak-${{ matrix.arch }}
+          path: ${{ env.BUNDLE }}
+          if-no-files-found: error
+
+      - name: Upload the debug symbols
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: ${{ env.DEBUG_BUNDLE }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the source code of the LGPL libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: ${{ env.THIRD_PARTY_SOURCES }}
+          archive: false
+          if-no-files-found: error
+
+  Release:
+    # Attach whatever was built, even if some targets failed, so one failure doesn't hold back the rest.
+    if: ${{ !cancelled() && inputs.release != '' }}
+    name: Attach to ${{ inputs.release }}
+    needs: [Linux, Flatpak]
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+
+      - name: Attach the packages to the release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(*)
+          if (( ${#files[@]} == 0 )); then
+            echo "No packages were built." >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          {
+            echo '### SHA-256'
+            echo
+            for file in "${files[@]}"; do
+              echo "- \`$file\`: \`$(sha256sum "$file" | cut -d ' ' -f 1)\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
